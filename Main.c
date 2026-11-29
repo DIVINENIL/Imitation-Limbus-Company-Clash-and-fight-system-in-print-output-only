@@ -558,11 +558,54 @@ void inflictStatus(int status[2], int potencyAdd, int countAdd, int MinStack,
     status[1] = MaxCount;
 }
 
-// ฟังก์ชันกลางสำหรับหักดาเมจเข้าเกราะและเลือด // true damage = 1, normal damage = 0
-void applyDamage(Character *attacker, Character *defender, int damage,
-                 int trueDamage, const char *Type) {
-  if (damage <= 0 && defender != NULL)
-    return;
+// Shared resistance check for Burn, Bleed, Rupture, and Sinking activations.
+// Keep the effect's stack/count rules at their trigger sites, but apply
+// resistance here so normal ticks and forced activations resolve consistently.
+static int reduceStatusEffectDamage(Character *defender, int damage,
+                                    const char *effectType) {
+  if (defender == NULL || effectType == NULL || damage <= 0)
+    return damage;
+
+  int isStatusDamage =
+      strcmp(effectType, "Burn") == 0 || strcmp(effectType, "Bleed") == 0 ||
+      strcmp(effectType, "Rupture") == 0 ||
+      strcmp(effectType, "Sinking") == 0;
+  if (!isStatusDamage)
+    return damage;
+
+  int originalDamage = damage;
+  if (strcmp(effectType, "Burn") == 0 &&
+      isId(defender->ID, "Dawn Office Fixer Sinclair") == 0) {
+    damage = (int)(damage * (defender->skills[3].active ? 0.5f : 0.7f));
+
+    if (defender->Burn[1] >= 1 && defender->Passive > 0) {
+      int reductionPercent = defender->Passive * 5;
+      if (reductionPercent > 40)
+        reductionPercent = 40;
+      damage = (int)(damage * ((100 - reductionPercent) / 100.0f));
+    }
+  }
+
+  if (strcmp(effectType, "Bleed") == 0 &&
+      isId(defender->ID, "The Red Gaze Vergilius") == 0 &&
+      defender->skills[3].active == 1) {
+    return 0; // Immune to Bleed damage in E.G.O state
+  }
+
+  return damage;
+}
+
+// Shared function for damage to shields and HP; trueDamage = 1 bypasses shields.
+int applyDamage(Character *attacker, Character *defender, int damage,
+                int trueDamage, const char *Type) {
+  if (defender == NULL || damage <= 0)
+    return 0;
+
+  damage = reduceStatusEffectDamage(defender, damage, Type);
+  if (damage <= 0)
+    return 0;
+
+  int totalDealt = damage;
 
   // -------------- Effect --------------
 
@@ -616,7 +659,7 @@ void applyDamage(Character *attacker, Character *defender, int damage,
     if (defender->TempShield > 0) {
       if (defender->TempShield >= damage) {
         defender->TempShield -= damage;
-        return;
+        return damage;
       } else {
         damage -= defender->TempShield;
         defender->TempShield = 0;
@@ -626,7 +669,7 @@ void applyDamage(Character *attacker, Character *defender, int damage,
     if (defender->Shield > 0) {
       if (defender->Shield >= damage) {
         defender->Shield -= damage;
-        return;
+        return damage;
       } else {
         damage -= defender->Shield;
         defender->Shield = 0;
@@ -844,6 +887,7 @@ void applyDamage(Character *attacker, Character *defender, int damage,
   }
 
   // ------------------------------------------------------------------
+  return totalDealt ;
 }
 
 void calculateSpeed(Character *c, int display) {
@@ -975,13 +1019,18 @@ void updateSanity(Character *c, int delta) {
       (c->Sinking[0] > 0 || c->Sinking[1] > 0)) {
     if (delta < 0) {
       int hpDmg = abs(delta) * 3;
-      applyDamage(NULL, c, hpDmg, 1, NULL); // True damage
+      applyDamage(NULL, c, hpDmg, 1, "Sinking"); // True Sinking damage
     }
     c->Sanity = -44; // ล็อคไว้ที่ -44 เสมอ
     return;
   }
 
   if (isId(c->ID, "Muga Ryōshū") == 0 && delta != 0) {
+    return;
+  }
+
+  if (isId(c->ID, "The Red Gaze Vergilius") == 0 && delta != 0) {
+    c->Sanity = -46; // ล็อคไว้ที่ -46 เสมอ
     return;
   }
 
@@ -1038,6 +1087,8 @@ const char *getSanityStatus(Character *c) {
       return "Jia Qiu";
     if (isId(c->ID, "The Middle Nursefather - Matthias") == 0)
       return "Mad Rampage";
+    if (isId(c->ID, "The Red Gaze Vergilius") == 0)
+      return "???";
 
     return "PANIC";
   }
@@ -1151,7 +1202,7 @@ void applySanityDebuff(Character *c) {
              "Coin Boost\n");
 
       sleep(1);
-    }
+    } 
   }
 
   // PANIC (-45 Sanity)
@@ -1273,6 +1324,12 @@ int tossCoinWithSanity(Character *c) {
   if (headsChance > 95)
     headsChance = 95;
 
+  // The Red Gaze Vergilius – Panic Effect
+  if (isId(c->ID, "The Red Gaze Vergilius") == 0 &&
+      c->Sanity <= -45) {
+    headsChance = 100;
+  }
+
   int roll = rand() % 100;
   return (roll < headsChance) ? 1 : 0;
 }
@@ -1309,6 +1366,30 @@ int calculateSanityLoss(Character *c, int clashCount) {
   int loss = (int)(baseLoss * multiplier);
 
   return loss;
+}
+
+static void printSanityStatusLine(const Character *p, const Character *e) {
+  int showP = (p != NULL && p->hasSanity);
+  int showE = (e != NULL && e->hasSanity);
+  if (!showP && !showE)
+    return;
+
+  printf("[Sanity] ");
+  if (showP) {
+    if (isId(p->ID, "The Red Gaze Vergilius") == 0)
+      printf("%s: ? (%s) ", p->name, getSanityStatus((Character *)p));
+    else
+      printf("%s: %d (%s) ", p->name, p->Sanity, getSanityStatus((Character *)p));
+  }
+  if (showE) {
+    if (showP)
+      printf("| ");
+    if (isId(e->ID, "The Red Gaze Vergilius") == 0)
+      printf("%s: ? (%s)", e->name, getSanityStatus((Character *)e));
+    else
+      printf("%s: %d (%s)", e->name, e->Sanity, getSanityStatus((Character *)e));
+  }
+  printf("\n");
 }
 
 // ฟังก์ชันสุ่มเลือกใบที่จะใช้
@@ -1715,8 +1796,7 @@ typedef struct {
 static int doPowerCheckRaw(Character *player, int *pSkill1, int *pSkill2,
                            int *pSkill3) {
 
-  printf("\n%s's Sanity: %d (%s)\n", player->name, player->Sanity,
-         getSanityStatus(player));
+  printSanityStatusLine(player, NULL);
 
   printf("\nDashboard Skills:\n");
 
@@ -2133,6 +2213,11 @@ void clearDebuffsOnDeath(Character *defender, Character *attacker) {
     }
   }
 
+  if (isId(attacker->ID, "The Red Gaze Vergilius") == 0) {
+    attacker->skills[0].active = 0; // Blinding Blood
+    attacker->skills[1].active = 0; // Superthermogenesis
+  }
+
   // Lobotomy E.G.O::Solemn Lament Yi Sang - Butterfly
   if (isId(attacker->ID, "Lobotomy E.G.O::Solemn Lament Yi Sang") == 0) {
     if (attacker->skills[0].active > 0) {
@@ -2201,7 +2286,7 @@ void defensePhase(Character *c, SkillStats *ds, Character *c2,
       -1, 0, 0);
 
   // แสดงรายละเอียดเหรียญ
-  printf("Tossing %d Coins for Shield:\n", ds->Coins);
+  printf(" Tossing %d Coins for Shield:\n", ds->Coins);
   printf("%-10s %-10s %-10s", "Coin", "Power", "Shield");
 
   int totalPower = ds->BasePower + ds->BasePowerBoost[0] +
@@ -2364,7 +2449,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
       powerReduction += DefenseBonus;
 
       // 2. ช่วง Tossing Coins (Visual Part)
-      printf("Tossing %d Coins (Fixed Coin Power: 1):\n", defSkill->Coins);
+      printf(" Tossing %d Coins (Fixed Coin Power: 1):\n", defSkill->Coins);
       printf("%-10s %-10s %-10s", "Coin", "Result", "Power");
 
       for (int j = 0; j < defSkill->Coins; j++) {
@@ -2447,7 +2532,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     // The House of Spiders: The Middle Nursefather Outis Gain burn
     if (isId(attacker->ID,
              "The House of Spiders: The Middle Nursefather Outis") == 0 &&
-      (atk == &attacker->skills[0] || atk == &attacker->skills[1] || atk == &attacker->skills[2]) && attacker->skills[0].active == 3) {
+      (atk == &attacker->skills[0] || atk == &attacker->skills[5] || atk == &attacker->skills[1] || atk == &attacker->skills[2]) && attacker->skills[0].active == 3) {
 
       inflictStatus(attacker->Burn, atk->Coins, 0, 0, 99, 0, 99);
         printf("\n%s gains Burn Stack equal to the number of Coins in this Skill (%d; Burn Stack %d)\n", attacker->name, atk->Coins, attacker->Burn[0]);
@@ -2764,13 +2849,12 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         attacker->skills[3].active) {
 
       int boost = (defender->Burn[0]) * 4;
-      if (boost > 120)
-        boost = 120;
+      if (boost > 250)
+        boost = 250;
 
       atk->DamageUp[0] += boost;
 
-      printf("\n%s gains +4%% Damage (%d%% - Max 120%%) for every 1 Burn Stack "
-             "on target (%d)\n",
+      printf("\n%s gains +4%% Damage (%d%% - Max 250%%) for every 1 Burn Stack on target (%d)\n",
              attacker->name, boost, defender->Burn[0]);
 
       sleep(1);
@@ -3320,8 +3404,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
     // Roland – Mang (心)
     if (isId(attacker->ID, "Fixer grade 9?") == 0 &&
-        isId(defender->ID, "Binah") == 0 && attacker->Sanity >= 0 &&
-        defender->Passive == 1) {
+        ((isId(defender->ID, "Binah") == 0 && defender->Passive == 1) || (isId(defender->ID, "The Red Gaze Vergilius") == 0 && defender->Passive == 2)) && attacker->Sanity >= 0) {
 
       int Mang = rand() % 5 + 1;
 
@@ -3379,9 +3462,20 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     if (isId(attacker->ID, "Heishou Pack - You Branch Adept Heathcliff") == 0 &&
         attacker->Passive > 0) {
 
-      printf("\n%s deals +0.75%% damage for every Battleblood Instinct Stack "
-             "(Max 15%%)\n",
+      printf("\n%s deals +0.75%% damage for every Battleblood Instinct Stack (Max 15%%)\n",
              attacker->name);
+
+      sleep(1);
+    }
+
+    // Heishou Pack - You Branch Adept Heathcliff - Bloodflame buff
+    if (isId(attacker->ID, "Heishou Pack - You Branch Adept Heathcliff") == 0 &&
+        (attacker->skills[2].active > 0) && attacker->Burn[0] > 0) {
+
+      printf("\n%s has Bloodflame [血炎], deals +1%% damage for every Burn Stack on self (Max 30%%)\n",
+          attacker->name);
+
+      sleep(1);
     }
 
     // Heishou Pack - You Branch Adept Heathcliff - Skill 3 deal more damage on
@@ -3657,7 +3751,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     } else {
       // Condition 3: Only breakable coins remaining (atk->Unbreakable is 0 or
       // less)
-      printf("Tossing %d Coins for attack (from remaining clash %d Breakable "
+      printf(" Tossing %d Coins for attack (from remaining clash %d Breakable "
              "Coins):\n",
              remainingCoins, remainingCoins);
     }
@@ -3675,6 +3769,10 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
          (atk == &attacker->skills[2] || atk == &attacker->skills[3]) &&
              AmmoLeft <= 3)) {
       atk->DamageUp[0] += 200;
+
+      printf("\n%s gains 1 'Overheat' next turn\n", attacker->name);
+
+      sleep(1);
     }
 
     int bonus = 0;
@@ -3793,7 +3891,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
               (atk == &attacker->skills[2]) && i != remainingCoins - 1 &&
               attacker->HP >= attacker->MAX_HP * 0.5) {
 
-            applyDamage(NULL, attacker, attacker->Burn[0], 0, NULL);
+            applyDamage(NULL, attacker, attacker->Burn[0], 0, "Burn");
 
             if (attacker->HP < 1)
               attacker->HP = 1;
@@ -3948,7 +4046,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         if (isId(attacker->ID, "Sukuna:King of Curse") == 0 &&
             (atk == &attacker->skills[5]) && IsHeadHit) {
 
-          Damage *= 2.5;
+          Damage *= 1.5;
         }
 
         // Yi sang:Fell Bullet - Torn Memory
@@ -6154,6 +6252,19 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           Damage *= (1.0f + (gain / 100.0f));
         }
 
+        // Heishou Pack - You Branch Adept Heathcliff - Battleblood Instinct buff
+        if (isId(attacker->ID, "Heishou Pack - You Branch Adept Heathcliff") ==
+                0 &&
+            attacker->skills[2].active > 0) {
+
+          int gain = attacker->skills[2].active * 1;
+          if (gain > 30) {
+            gain = 30;
+          }
+
+          Damage *= (1.0f + (gain / 100.0f));
+        }
+
         // Heishou Pack - You Branch Adept Heathcliff - Skill 3 deal more damage
         // on burn
         if (isId(attacker->ID, "Heishou Pack - You Branch Adept Heathcliff") ==
@@ -7062,9 +7173,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           if (defender->Rupture[1] <= 0)
             defender->Rupture[0] = 0;
 
-          applyDamage(attacker, defender, deal, 0, "Rupture");
-
-          totalDamage += deal;
+          totalDamage += applyDamage(attacker, defender, deal, 0, "Rupture");
         }
 
         // Bleed // 0 Stack 1 Count
@@ -7078,13 +7187,13 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           if (attacker->Bleed[1] <= 0)
             attacker->Bleed[1] = 0;
 
+          damage = applyDamage(defender, attacker, damage, 0, "Bleed");
           printf("\t Take %d Bleed damage (Stack %d Count %d)", damage,
                  attacker->Bleed[0], attacker->Bleed[1]);
 
           if (attacker->Bleed[1] <= 0)
             attacker->Bleed[0] = 0;
 
-          applyDamage(defender, attacker, damage, 0, "Bleed");
         }
 
         // Sinking // 0 Stack 1 Count
@@ -7112,20 +7221,19 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           } else { // No Sanity enemy
 
-            int deal = defender->Sinking[0];
+            int deal = defender->Sinking[0] > 0 ? attacker->Sinking[0] : 1;;
 
             defender->Sinking[1] -= 1;
 
             if (defender->Sinking[1] <= 0)
               defender->Sinking[1] = 0;
 
+            deal = applyDamage(attacker, defender, deal, 0, "Sinking");
             printf("\t Deal %d Sinking damage on enemy (Stack %d Count %d)",
                    deal, defender->Sinking[0], defender->Sinking[1]);
 
             if (defender->Sinking[1] <= 0)
               defender->Sinking[0] = 0;
-
-            applyDamage(attacker, defender, deal, 0, "Sinking");
 
             totalDamage += deal;
           }
@@ -7136,6 +7244,343 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         // --------------------------------------------------------------------------------
 
         // ----------------------- Inflict Status -----------------------
+        
+
+        // --------------- The Red Gaze Vergilius ---------------
+        
+        // The Red Gaze Vergilius - Bloody Tears Heal & White-hot Gladius & Skills
+        if (isId(attacker->ID, "The Red Gaze Vergilius") == 0 && !Evaded) {
+          if (finalDamage > 0) {
+            int heal = (int)(finalDamage * 0.10f);
+            if (attacker->HP + heal > attacker->MAX_HP)
+                heal = attacker->MAX_HP - attacker->HP;
+            if (heal > 0) {
+              attacker->HP += heal;
+              printf(" HP +%d", heal);
+            }
+          }
+
+          if (atk->skillType == 0) {
+            attacker->skills[1].active += 1;
+            printf("\t [On Hit] Superthermogenesis +1 on enemy (%d)",
+                   attacker->skills[1].active);
+          }
+
+          // Skill 0: Heated Puncture (3 Coins)
+            if (atk == &attacker->skills[0]) {
+              if (i == remainingCoins - 3) {
+                inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +1 on enemy (%d)", defender->Burn[0]);
+              } else if (i == remainingCoins - 2) {
+                inflictStatus(defender->Burn, 0, 2, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Count +2 on enemy (%d)", defender->Burn[1]);
+              } else if (i == remainingCoins - 1) {
+                inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +2 on enemy (%d)", defender->Burn[0]);
+              }
+            }
+            // Skill 1: Scorching Incision (3 Coins)
+            else if (atk == &attacker->skills[1]) {
+              inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+              printf("\t [On Hit] Burn Stack +2 on enemy (%d)", defender->Burn[0]);
+            }
+            // Skill 2: Following the Flow (3 Coins)
+            else if (atk == &attacker->skills[2]) {
+              if (i == remainingCoins - 3 || i == remainingCoins - 1) {
+                inflictStatus(defender->Burn, 3, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +3 on enemy (%d)", defender->Burn[0]);
+              } else if (i == remainingCoins - 2) {
+                defender->ProtectionDown[1] += 10; // 1 Fragile
+                printf("\t [On Hit] Inflict 10%% Take Damage Up next turn");
+              }
+            }
+            // Skill 3: I Shall Open the Path (3 Coins)
+            else if (atk == &attacker->skills[3]) {
+              if (i == remainingCoins - 3 || i == remainingCoins - 1) {
+                inflictStatus(defender->Burn, 3, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +3 on enemy (%d)", defender->Burn[0]);
+              } else if (i == remainingCoins - 2) {
+                inflictStatus(defender->Burn, 0, 3, 0, 99, 0, 99);
+                defender->ProtectionDown[1] += 10; // 1 Slash Fragility
+                printf("\t [On Hit] Burn Count +3 (%d) and 10%% Take Damage Up next turn on enemy",
+                       defender->Burn[1]);
+              }
+            }
+            // Skill 4: Silence (4 Coins)
+            else if (atk == &attacker->skills[4]) {
+              inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+              printf("\t [On Hit] Burn Stack +2 on enemy (%d)", defender->Burn[0]);
+            }
+            // Skill 5: Internal Bleeding (3 Unbreakable Coins)
+            else if (atk == &attacker->skills[5]) {
+              if (i == remainingCoins - 3) {
+                inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+                inflictStatus(defender->Bleed, 3, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +1 (%d) and Bleed Stack +3 (%d) on enemy",
+                       defender->Burn[0], defender->Bleed[0]);
+              } else if (i == remainingCoins - 2) {
+                inflictStatus(defender->Burn, 0, 1, 0, 99, 0, 99);
+                inflictStatus(defender->Bleed, 0, 2, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Count +1 (%d) and Bleed Count +2 (%d) on enemy",
+                       defender->Burn[1], defender->Bleed[1]);
+              } else if (i == remainingCoins - 1) {
+                inflictStatus(defender->Bleed, 3, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Bleed Stack +3 on enemy (%d)", defender->Bleed[0]);
+              }
+            }
+            // Skill 6: Blinding Bloodcleaver (3 Unbreakable Coins)
+            else if (atk == &attacker->skills[6]) {
+              if (i == remainingCoins - 3) {
+                inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+                inflictStatus(defender->Bleed, 3, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +1 (%d) and Bleed Stack +3 (%d) on enemy",
+                       defender->Burn[0], defender->Bleed[0]);
+              } else if (i == remainingCoins - 2) {
+                inflictStatus(defender->Bleed, 4, 0, 0, 99, 0, 99);
+                defender->ProtectionDown[1] += 10; // 1 Fragile
+                printf("\t [On Hit] Bleed Stack +4 (%d) and 10%% Take Damage Up next turn on enemy",
+                       defender->Bleed[0]);
+              } else if (i == remainingCoins - 1) {
+                inflictStatus(defender->Bleed, 4, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Bleed Stack +4 on enemy (%d)", defender->Bleed[0]);
+              }
+            }
+            // Skill 7: Drown in Blood (3 Unbreakable Coins)
+            else if (atk == &attacker->skills[7]) {
+              if (i == remainingCoins - 3 || i == remainingCoins - 1) {
+                inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+                inflictStatus(defender->Bleed, 4, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Stack +1 (%d) and Bleed Stack +4 (%d) on enemy",
+                       defender->Burn[0], defender->Bleed[0]);
+              } else if (i == remainingCoins - 2) {
+                inflictStatus(defender->Burn, 0, 1, 0, 99, 0, 99);
+                inflictStatus(defender->Bleed, 0, 4, 0, 99, 0, 99);
+                printf("\t [On Hit] Burn Count +1 (%d) and Bleed Count +4 (%d) on enemy",
+                       defender->Burn[1], defender->Bleed[1]);
+
+                int bbGain = (attacker->Bleed[0] + defender->Bleed[0]) / 5;
+                if (bbGain > 3)
+                  bbGain = 3;
+                if (bbGain > 0) {
+                  attacker->skills[0].active += bbGain;
+                  printf("\t [On Hit] Blinding Blood [盲血] +1 on enemy for every 5 (Bleed on self (%d) + Bleed on target (%d)) (%d - Max 3; Stack %d)",
+                         attacker->Bleed[0], defender->Bleed[0], bbGain, attacker->skills[0].active);
+                }
+              }
+            }
+            // Skill 8: Funeral for a Dead Bloodfiend (5 Unbreakable Coins)
+            else if (atk == &attacker->skills[8]) {
+              if (i == remainingCoins - 5 || i == remainingCoins - 4) {
+                inflictStatus(defender->Bleed, 0, 3, 0, 99, 0, 99);
+                printf("\t [On Hit] Bleed Count +3 on enemy (%d)", defender->Bleed[1]);
+              } else if (i == remainingCoins - 3) {
+                inflictStatus(defender->Bleed, 5, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Bleed Stack +5 on enemy (%d)", defender->Bleed[0]);
+
+                int bbGain = (attacker->Bleed[0] + defender->Bleed[0]) / 5;
+                if (bbGain > 5)
+                  bbGain = 5;
+                if (bbGain > 0) {
+                  attacker->skills[0].active += bbGain;
+                  printf("\t [On Hit] Blinding Blood [盲血] +1 on enemy for every 5 (Bleed on self (%d) + Bleed on target (%d)) (%d - Max 5; Stack %d)",
+                     attacker->Bleed[0], defender->Bleed[0], bbGain, attacker->skills[0].active);
+                }
+              } else if (i == remainingCoins - 2 || i == remainingCoins - 1) {
+                inflictStatus(defender->Bleed, 5, 0, 0, 99, 0, 99);
+                printf("\t [On Hit] Bleed Stack +5 on enemy (%d)", defender->Bleed[0]);
+              }
+            }
+          }
+
+        // ---------------------------------------------
+
+        // --------------- Sukuna:King of Curse ---------------
+
+
+        // Sukuna:King of Curse – Skill 1
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[0]) &&
+            !Evaded) {
+
+          int stack = 0;
+          int count = 0;
+          if (i == remainingCoins - 2) count = 2;
+          if (i == remainingCoins - 1 || i == remainingCoins - 3) stack = 1;
+
+          if (stack > 0) {
+          inflictStatus(defender->Bleed, stack, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Bleed Stack +%d on enemy (%d)",
+            stack, defender->Bleed[0]);
+          }
+          if (count > 0) {
+            inflictStatus(defender->Bleed, 0, count, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Count +%d on enemy (%d)",
+                   count, defender->Bleed[1]);
+          }
+
+        }
+
+        // Sukuna:King of Curse – Skill 2
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[1]) &&
+            !Evaded) {
+
+          int stack = 0;
+          int count = 0;
+          if (i == remainingCoins - 2 || i == remainingCoins - 1) count = 1;
+          if (i == remainingCoins - 1 || i == remainingCoins - 3) stack = 2;
+
+          if (stack > 0) {
+          inflictStatus(defender->Bleed, stack, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Bleed Stack +%d on enemy (%d)",
+            stack, defender->Bleed[0]);
+          }
+          if (count > 0) {
+            inflictStatus(defender->Bleed, 0, count, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Count +%d on enemy (%d)",
+                   count, defender->Bleed[1]);
+          }
+
+        }
+
+        // Sukuna:King of Curse – Skill 3
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[2]) &&
+            !Evaded) {
+
+          int stack = 0;
+          int count = 0;
+          if (i == remainingCoins - 5 || i == remainingCoins - 4) stack = 2;
+          if (i == remainingCoins - 3 || i == remainingCoins - 1) count = 1;
+
+          if (stack > 0) {
+          inflictStatus(defender->Bleed, stack, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Bleed Stack +%d on enemy (%d)",
+            stack, defender->Bleed[0]);
+          }
+          if (count > 0) {
+            inflictStatus(defender->Bleed, 0, count, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Count +%d on enemy (%d)",
+                   count, defender->Bleed[1]);
+          }
+
+          if (i == remainingCoins - 2) {
+          printf("\t [On Hit] Raise Stagger Threshold by %d", 20);
+          MoveStagger(attacker, defender, 100, 20, 1);
+              attacker->Tremor[4] -= 10;
+              if (attacker->Tremor[4] < 0)
+                attacker->Tremor[4] = 0;
+              printf("\t [On Hit] Lower user's Stagger Threshold by 10");
+            }
+
+          if (i == remainingCoins - 1) {
+            defender->Bind[1] += 1;
+            printf("\t [On Hit] Bind +1 on enemy next turn");
+            }
+
+        }
+
+        // Sukuna:King of Curse – Skill 4 fuga
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[3]) &&
+            !Evaded) {
+
+          int stack = 0;
+          int count = 0;
+          if (i == remainingCoins - 1) stack = 10;
+
+          if (stack > 0) {
+          inflictStatus(defender->Burn, stack, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Burn Stack +%d on enemy (%d)",
+            stack, defender->Burn[0]);
+          }
+
+        }
+
+        // Sukuna:King of Curse – Skill 5
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[4]) &&
+            !Evaded) {
+
+          attacker->AttackSkillPowerUp[1] += 1;
+          printf("\t [On Hit] Gain 1 Attack Skill Power Up next turn");
+
+        }
+
+        // Sukuna - Black Flash
+        if (isId(attacker->ID, "Sukuna:King of Curse") == 0 &&
+            atk == &attacker->skills[5] && !Evaded && IsHeadHit) {
+
+          int heal = attacker->MAX_HP * 0.1;
+
+          attacker->HP += (attacker->HP + heal > attacker->MAX_HP)
+                              ? attacker->MAX_HP - attacker->HP
+                              : heal;
+
+          updateSanity(attacker, 10);
+          if (attacker->Sanity > 45)
+            attacker->Sanity = 45;
+
+          printf("\t [Heads Hit] Trigger 'Black Flash', Deal +50%% more damage "
+                 ", HP +%d (%.2f), Sanity +10 (%d)",
+                 heal, attacker->HP, attacker->Sanity);
+        }
+
+        // Sukuna:King of Curse – Skill 7
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[6]) &&
+            !Evaded) {
+
+          int stack = 1;
+          int count = 0;
+
+          if (stack > 0) {
+          inflictStatus(defender->Bleed, stack, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Bleed Stack +%d on enemy (%d)",
+            stack, defender->Bleed[0]);
+          }
+          if (count > 0) {
+            inflictStatus(defender->Bleed, 0, count, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Count +%d on enemy (%d)",
+                   count, defender->Bleed[1]);
+          }
+
+        }
+
+        // Sukuna:King of Curse – Skill 8
+        if (isId(attacker->ID,
+                 "Sukuna:King of Curse") == 0 &&
+            (atk == &attacker->skills[7]) &&
+            !Evaded) {
+
+          int stack = 0;
+          int count = 0;
+          if (i == remainingCoins - 1) count = 2;
+          if (i == remainingCoins - 1) stack = 5;
+
+          if (stack > 0) {
+          inflictStatus(defender->Bleed, stack, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Bleed Stack +%d on enemy (%d)",
+            stack, defender->Bleed[0]);
+          }
+          if (count > 0) {
+            inflictStatus(defender->Bleed, 0, count, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Count +%d on enemy (%d)",
+                   count, defender->Bleed[1]);
+          }
+
+        }
+
+        
+        // ---------------------------------------------------------------------
+
+        
 
         // --------------- The House of Spiders: The Middle Nursefather Outis
         // -----------------------
@@ -7194,6 +7639,14 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             defender->skills[4].active = 15;
           printf("\t [When Hit] Gain %d The Middle - Grudge (%d)", Gain,
                  defender->skills[4].active);
+
+        }
+
+        // The House of Spiders: The Middle Nursefather Outis – When hit Ridiculous Grit
+        if (isId(defender->ID,
+                 "The House of Spiders: The Middle Nursefather Outis") == 0 &&
+            !Evaded &&
+            defender->skills[12].active >= 3) {
 
           if (defender->skills[3].active == 0 &&
               defender->HP <= defender->MAX_HP * 0.5 &&
@@ -7825,11 +8278,21 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             printf("\t [On Hit] Burn Stack +2 on target (%d)",
                    defender->Burn[0]);
 
+            inflictStatus(defender->Rupture, 0, 2, 0, 99, 0, 99);
+
+            printf("\t [On Hit] Rupture Count +2 on target (%d)",
+                   defender->Rupture[1]);
+
             if (IsHeadHit) {
               inflictStatus(defender->Burn, 0, 2, 0, 99, 0, 99);
 
               printf("\t [Heads Hit] Burn Count +2 on target (%d)",
                      defender->Burn[1]);
+
+              inflictStatus(defender->Rupture, 2, 0, 0, 99, 0, 99);
+
+              printf("\t [Heads Hit] Rupture Stack +2 on target (%d)",
+                     defender->Rupture[0]);
             }
           }
         }
@@ -8155,15 +8618,15 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (defender->Bleed[1] <= 0)
               defender->Bleed[1] = 0;
 
-            printf("\t [On Hit] Activate Bleed on target (%d). Target loses 1 "
-                   "Bleed Count (%d)",
-                   defender->Bleed[0], defender->Bleed[1]);
+             int deal = applyDamage(attacker, defender, damage, 0, "Bleed");
+
+            printf("\t [On Hit] Activate Bleed on target (Damage %d Stack %d). Target loses 1 Bleed Count (%d)",
+                   deal, defender->Bleed[0], defender->Bleed[1]);
 
             if (defender->Bleed[1] <= 0)
               defender->Bleed[0] = 0;
 
-            applyDamage(attacker, defender, damage, 0, "Bleed");
-            totalDamage += damage;
+            totalDamage += deal;
           }
         }
 
@@ -8215,15 +8678,15 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (defender->Bleed[1] <= 0)
               defender->Bleed[1] = 0;
 
-            printf("\t [On Hit] Activate Bleed on target (%d). Target loses 1 "
-                   "Bleed Count (%d)",
-                   defender->Bleed[0], defender->Bleed[1]);
+            int deal = applyDamage(attacker, defender, damage, 0, "Bleed");
+
+            printf("\t [On Hit] Activate Bleed on target (Damage %d Stack %d). Target loses 1 Bleed Count (%d)",
+                   deal, defender->Bleed[0], defender->Bleed[1]);
 
             if (defender->Bleed[1] <= 0)
               defender->Bleed[0] = 0;
 
-            applyDamage(attacker, defender, damage, 0, "Bleed");
-            totalDamage += damage;
+            totalDamage += deal;
           }
         }
 
@@ -8336,20 +8799,21 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           if (i == remainingCoins - 1) {
             int damage = defender->Bleed[0] > 0 ? defender->Bleed[0] : 1;
+            int deal = 0;
 
             for (int i = 0; i < (defender->Bleed[1] - 1); i++) {
-              applyDamage(attacker, defender, damage, 0, "Bleed");
-              totalDamage += damage;
+              deal += applyDamage(attacker, defender, damage, 0, "Bleed");
 
               defender->Bleed[1]--;
             }
 
             if (defender->Bleed[1] <= 0)
-              defender->Bleed[1] = 0;
+              defender->Bleed[0] = 0;
 
-            printf("\t [On Hit] Activate Bleed (%d) on the target equal to its "
-                   "Count (%d). Use up the target's Bleed Count down to 1",
-                   defender->Bleed[0], defender->Bleed[1]);
+            totalDamage += deal;
+
+            printf("\t [On Hit] Activate Bleed (Damage %d Stack %d) on the target equal to its Count (%d). Use up the target's Bleed Count down to 1",
+                   deal,defender->Bleed[0], defender->Bleed[1]);
 
             if (defender->Bleed[1] <= 0)
               defender->Bleed[0] = 0;
@@ -8640,15 +9104,15 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (defender->Bleed[1] <= 0)
               defender->Bleed[1] = 0;
 
-            printf("\t [On Hit] Activate Bleed on target (%d). Target loses 1 "
-                   "Bleed Count (%d)",
-                   defender->Bleed[0], defender->Bleed[1]);
+            int deal = applyDamage(attacker, defender, damage, 0, "Bleed");
+
+            printf("\t [On Hit] Activate Bleed on target (Damage %d Stack %d). Target loses 1 Bleed Count (%d)",
+                   deal, defender->Bleed[0], defender->Bleed[1]);
 
             if (defender->Bleed[1] <= 0)
               defender->Bleed[0] = 0;
 
-            applyDamage(attacker, defender, damage, 0, "Bleed");
-            totalDamage += damage;
+            totalDamage += deal;
           }
         }
 
@@ -8676,15 +9140,15 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (defender->Bleed[1] <= 0)
               defender->Bleed[1] = 0;
 
-            printf("\t [On Hit] Activate Bleed on target (%d). Target loses 1 "
-                   "Bleed Count (%d)",
-                   defender->Bleed[0], defender->Bleed[1]);
+            int deal = applyDamage(attacker, defender, damage, 0, "Bleed");
+
+            printf("\t [On Hit] Activate Bleed on target (Damage %d Stack %d). Target loses 1 Bleed Count (%d)",
+                   deal, defender->Bleed[0], defender->Bleed[1]);
 
             if (defender->Bleed[1] <= 0)
               defender->Bleed[0] = 0;
 
-            applyDamage(attacker, defender, damage, 0, "Bleed");
-            totalDamage += damage;
+            totalDamage += deal;
           }
         }
 
@@ -8724,16 +9188,16 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (attacker->skills[11].active < 0)
               attacker->skills[11].active = 0;
 
-            printf("\t [On Hit] Activate Violet Burn on target (Damage %d "
-                   "Stack %d). Target loses 2 Violet Burn Count (%d)",
-                   damage, attacker->skills[10].active,
+            int deal = applyDamage(attacker, defender, damage, 0, "Burn");
+
+            printf("\t [On Hit] Activate Violet Burn on target (Damage %d Stack %d). Target loses 2 Violet Burn Count (%d)",
+                   deal, attacker->skills[10].active,
                    attacker->skills[11].active);
 
             if (attacker->skills[11].active <= 0)
               attacker->skills[10].active = 0;
 
-            applyDamage(attacker, defender, damage, 0, "Burn");
-            totalDamage += damage;
+            totalDamage += deal;
 
             inflictStatus(defender->Tremor, 10, 5, 0, 99, 0, 99);
             printf("\t [On Hit] Tremor Stack +10 (%d) and Tremor Count +5 (%d) "
@@ -8783,16 +9247,16 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (attacker->skills[11].active < 0)
               attacker->skills[11].active = 0;
 
-            printf("\t [On Hit] Activate Violet Burn on target (Damage %d "
-                   "Stack %d). Target loses 2 Violet Burn Count (%d)",
-                   damage, attacker->skills[10].active,
+            int deal = applyDamage(attacker, defender, damage, 0, "Burn");
+
+            printf("\t [On Hit] Activate Violet Burn on target (Damage %d Stack %d). Target loses 2 Violet Burn Count (%d)",
+                   deal, attacker->skills[10].active,
                    attacker->skills[11].active);
 
             if (attacker->skills[11].active <= 0)
               attacker->skills[10].active = 0;
 
-            applyDamage(attacker, defender, damage, 0, "Burn");
-            totalDamage += damage;
+            totalDamage += deal;
           }
         }
 
@@ -8985,28 +9449,27 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
             attacker->defenseSkill[1].active += Stack;
           }
+
+          if (defender->Burn[1] >= 5) {
+          int damage = defender->Burn[0] > 0 ? defender->Burn[0] : 1;
+
+          defender->Burn[1]--;
+
+          if (defender->Burn[1] <= 0)
+            defender->Burn[1] = 0;
+
+            int deal = applyDamage(attacker, defender, damage, 0, "Burn");
+          printf("\t [On Hit] At 5+ Burn Count, activate Burn on target (Damage %d Stack %d). Target loses 1 Burn Count (%d)",
+                 deal, defender->Burn[0], defender->Burn[1]);
+
+          if (defender->Burn[1] <= 0)
+            defender->Burn[0] = 0;
+
+          totalDamage += damage;
+          }
         }
 
         // --------------------------------------------------------------------------------------------
-
-        // Sukuna - Black Flash
-        if (isId(attacker->ID, "Sukuna:King of Curse") == 0 &&
-            atk == &attacker->skills[5] && !Evaded && IsHeadHit) {
-
-          int heal = attacker->MAX_HP * 0.1;
-
-          attacker->HP += (attacker->HP + heal > attacker->MAX_HP)
-                              ? attacker->MAX_HP - attacker->HP
-                              : heal;
-
-          updateSanity(attacker, 10);
-          if (attacker->Sanity > 45)
-            attacker->Sanity = 45;
-
-          printf("\t [Heads Hit] Trigger 'Black Flash', Deal 2.5x more damage "
-                 ", HP +%d (%.2f), Sanity +10 (%d)",
-                 heal, attacker->HP, attacker->Sanity);
-        }
 
         // --------------- Lei heng -----------------
 
@@ -9872,7 +10335,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         if (isId(attacker->ID, "Meursault:Blade Lineage Mentor") == 0 &&
             atk == &attacker->defenseSkill[1] &&
             attacker->defenseSkill[2].active == 1 && !Evaded) {
-          int healAmt = (int)(finalDamage * 0.1f);
+          int healAmt = (int)(finalDamage * 0.3f);
           if (healAmt < 0)
             healAmt = 0;
           attacker->HP += healAmt;
@@ -9953,7 +10416,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           if (i == remainingCoins - 2) {
             int inflictStack = 1;
-            int inflictCount = 0;
+            int inflictCount = 1;
             if (attacker->skills[3].active &&
                 attacker->skills[2].active < attacker->defenseSkill[3].active) {
               inflictStack > 0 ? inflictStack += 1 : 0;
@@ -10011,8 +10474,8 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
               int inflictStack = 2;
               int inflictCount = 0;
               if (attacker->skills[3].active) {
-                inflictStack += 2;
-                inflictCount += 1;
+                inflictStack > 0 ? inflictStack += 2 : 0;
+                inflictCount > 0 ? inflictCount += 2 : 0;
               }
 
               if (inflictStack > 0) {
@@ -11079,17 +11542,16 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           if (i == remainingCoins - 1) {
 
-            int damage = defender->Sinking[0];
-            if (damage > 30)
-              damage = 30;
+            int damage = defender->Sinking[0] * 3;
+            if (damage > 100)
+              damage = 100;
 
             applyDamage(attacker, defender, damage, 0, NULL);
 
             totalDamage += damage;
 
-            printf("\t [On Hit] Deals more damage equal to Sinking Stack on "
-                   "target (%d - Max 30)",
-                   damage);
+            printf("\t [On Hit] Deals more damage equal to (Sinking Stack on target (%d) x 3) (%d - Max 100)",
+                   defender->Sinking[0], damage);
 
             sleep(1);
           }
@@ -11790,13 +12252,13 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           if (i == remainingCoins - 1) {
 
-            applyDamage(attacker, defender, attacker->skills[0].active, 0,
+            applyDamage(attacker, defender, attacker->skills[0].active * 2, 0,
                         NULL);
 
-            totalDamage += attacker->skills[0].active;
+            totalDamage += attacker->skills[0].active * 2;
             printf(
-                "\t [On Hit] Deal more damage equal to Butterfly on enemy(%d)",
-                attacker->skills[0].active);
+                "\t [On Hit] Deal more damage equal to (Butterfly x 2) on enemy(%d)",
+                attacker->skills[0].active * 2);
           }
         }
 
@@ -11922,7 +12384,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           if (defender->hasSanity == 1 && defender->Sanity < 0 &&
               defender->sanityGainBase >= 0) { // Normal
 
-            int deal = attacker->skills[0].active / 2 - (defender->Sanity / 5);
+            int deal = attacker->skills[0].active - (defender->Sanity / 5);
 
             if (deal > 0) {
 
@@ -11936,7 +12398,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           } else if (defender->hasSanity == 1 && defender->Sanity > 0 &&
                      defender->sanityGainBase < 0) { // Negative Sanity enemy
 
-            int deal = attacker->skills[0].active / 2 + (defender->Sanity / 5);
+            int deal = attacker->skills[0].active + (defender->Sanity / 5);
 
             if (deal > 0) {
 
@@ -11949,7 +12411,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           } else if (defender->hasSanity == 0) { // No Sanity enemy
 
-            int deal = attacker->skills[0].active / 2;
+            int deal = attacker->skills[0].active;
 
             if (deal > 0) {
 
@@ -11976,9 +12438,9 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (attacker->Sanity < -45)
               attacker->Sanity = -45;
 
-            int ShieldGain = ((attacker->skills[0].active * 2) > 40
+            int ShieldGain = ((attacker->skills[0].active * 3) > 40
                                   ? 40
-                                  : (attacker->skills[0].active * 2));
+                                  : (attacker->skills[0].active * 3));
             int Shield = (ShieldGain / 100.0f) * attacker->MAX_HP;
 
             attacker->Shield += Shield;
@@ -11986,7 +12448,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             printf("\n%s ran out of The Living & The Departed, stops the "
                    "attack and uses 'Reload' instead, Spends 15 Sanity(%d) to "
                    "Gain 20 The Living & The Departed and gain Shield HP equal "
-                   "to (Butterfly on the target x 2)%% of Max HP. (%d%% - Max "
+                   "to (Butterfly on the target x 3)%% of Max HP. (%d%% - Max "
                    "40%%) (%d - Shield %.2f)",
                    attacker->name, attacker->Sanity, ShieldGain, Shield,
                    attacker->Shield + attacker->TempShield);
@@ -12003,9 +12465,9 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (attacker->Sanity < -45)
               attacker->Sanity = -45;
 
-            int ShieldGain = ((attacker->skills[0].active * 2) > 40
+            int ShieldGain = ((attacker->skills[0].active * 3) > 40
                                   ? 40
-                                  : (attacker->skills[0].active * 2));
+                                  : (attacker->skills[0].active * 3));
             int Shield = (ShieldGain / 100.0f) * attacker->MAX_HP;
 
             attacker->Shield += Shield;
@@ -12013,7 +12475,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             printf("\n%s ran out of The Living & The Departed, stops the "
                    "attack and uses 'Reload' instead, Spends 15 Sanity(%d) to "
                    "Gain 20 The Living & The Departed and gain Shield HP equal "
-                   "to (Butterfly on the target x 2)%% of Max HP. (%d%% - Max "
+                   "to (Butterfly on the target x 3)%% of Max HP. (%d%% - Max "
                    "40%%) (%d - Shield %.2f)",
                    attacker->name, attacker->Sanity, ShieldGain, Shield,
                    attacker->Shield + attacker->TempShield);
@@ -13393,6 +13855,17 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         attacker->defenseSkill[0].Offense += 1;
         attacker->defenseSkill[0].Copies = 2;
 
+         if (isId(defender->ID, "The Red Gaze Vergilius") == 0) {
+
+        for (int i = 0; i <= 9; i++) {
+            attacker->skills[i].BasePower += 10;
+            attacker->defenseSkill[i].BasePower += 10;
+          attacker->skills[i].DmgMutiplier -= 1;
+          attacker->defenseSkill[i].DmgMutiplier -= 1;
+        }
+
+         }
+        
         printf(
             "\n%s's 'Second Seal Removed' becomes 'Lævateinn' (Unlocks access "
             "to certain Skills based on the state of the sword. Turn Start: "
@@ -14024,6 +14497,26 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
       sleep(1);
     }
 
+    // --------------- The Red Gaze Vergilius ---------------
+
+    // The Red Gaze Vergilius - Bloody Tears Heal & White-hot Gladius & Skills
+    if (isId(attacker->ID, "The Red Gaze Vergilius") == 0 && attacker->Passive == 2 && ((atk == &attacker->skills[3]) || (atk == &attacker->skills[4]) || (atk == &attacker->skills[7]) || (atk == &attacker->skills[8]))) {
+      
+      int Mang = 1;
+      if (atk == &attacker->skills[4]) Mang = 3;
+      if (atk == &attacker->skills[7]) Mang = 5;
+      if (atk == &attacker->skills[8]) Mang = 3;
+
+      printf("\nIf %s generated Mang (望), lose %d Sanity\n",
+             attacker->name, Mang);
+
+      updateSanity(attacker, -(Mang));
+
+      sleep(1);
+    }
+
+       // ---------------------------------------------------------------- 
+
     // -------------------------------- Roland ------------------------------
 
     // Fixer grade 9? S8 Heal
@@ -14061,7 +14554,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
     // Roland – Mang (心)
     if (isId(attacker->ID, "Fixer grade 9?") == 0 &&
-        isId(defender->ID, "Binah") == 0 && attacker->skills[6].active > 0) {
+        (isId(defender->ID, "Binah") == 0 || isId(defender->ID, "The Red Gaze Vergilius") == 0) && attacker->skills[6].active > 0) {
 
       int Mang = attacker->skills[6].active * 5;
 
@@ -15074,6 +15567,138 @@ SkillStats *getEffectiveSkill(Character *c, Character *c2,
 
   if (c->HP <= 0 || c2->HP <= 0)
     return NULL;
+
+
+
+
+  // ---------------- The Red Gaze Vergilius ----------------
+  if (isId(c->ID, "The Red Gaze Vergilius") == 0) {
+    int targetBurnBleed = c2->Burn[0] + c2->Bleed[0];
+    int totalBleed = c->Bleed[0] + c2->Bleed[0];
+
+    // Base Skill 1-3: Coin Power +1 for every 6 (Burn + Bleed) on target (max 2)
+    if (chosenSkill == &c->skills[0] || chosenSkill == &c->skills[1] ||
+        chosenSkill == &c->skills[2]) {
+      int coinBoost = targetBurnBleed / 6;
+      if (coinBoost > 2)
+        coinBoost = 2;
+      if (coinBoost > 0) {
+        chosenSkill->CoinPowerBoost[0] += coinBoost;
+        printf("\n%s gains +1 Coin Power (%d - Max 2) for every 6 (Burn Stack (%d) + Bleed Stack (%d)) on target\n",
+               c->name, coinBoost, c2->Burn[0], c2->Bleed[0]);
+        sleep(1);
+      }
+    }
+
+    // Base Skill 4: I Shall Open the Path
+    if (chosenSkill == &c->skills[3]) {
+      int coinBoost = targetBurnBleed / 6;
+      if (coinBoost > 3)
+        coinBoost = 3;
+      if (coinBoost > 0) {
+        chosenSkill->CoinPowerBoost[0] += coinBoost;
+        printf("\n%s gains +1 Coin Power (%d - Max 3) for every 6 (Burn Stack (%d) + Bleed Stack (%d)) on target\n",
+                  c->name, coinBoost, c2->Burn[0], c2->Bleed[0]);
+        sleep(1);
+      }
+      if (c->Passive == 2) {
+        chosenSkill->CoinPowerBoost[0] += 1;
+        chosenSkill->DamageUp[0] += 30;
+        printf("\n%s is at 0+ SP, generates 1 Mang (望)\n - Coin Power +1 and deals +30%% damage\n",
+               c->name);
+        sleep(1);
+      }
+    }
+
+    // Base Skill 5: Silence
+    if (chosenSkill == &c->skills[4]) {
+      int coinBoost = targetBurnBleed / 6;
+      if (coinBoost > 3)
+        coinBoost = 3;
+      if (coinBoost > 0) {
+        chosenSkill->CoinPowerBoost[0] += coinBoost;
+        printf("\n%s gains +1 Coin Power (%d - Max 3) for every (Burn Stack (%d) + Bleed Stack (%d)) on target\n",
+                  c->name, coinBoost, c2->Burn[0], c2->Bleed[0]);
+        sleep(1);
+      }
+      if (c->Passive == 2) {
+        chosenSkill->CoinPowerBoost[0] += 2;
+        chosenSkill->DamageUp[0] += 60;
+        printf("\n%s is at 0+ SP, generates 2 Mang (望)\n - Coin Power +2 and deals +60%% damage\n",
+               c->name);
+        sleep(1);
+      }
+    }
+
+    // E.G.O Skill 1-2: Internal Bleeding & Blinding Bloodcleaver
+    if (chosenSkill == &c->skills[5] || chosenSkill == &c->skills[6]) {
+      int dmgBoost = totalBleed;
+      if (dmgBoost > 20)
+        dmgBoost = 20;
+      if (dmgBoost > 0) {
+        chosenSkill->DamageUp[0] += dmgBoost;
+        printf("\n%s deals +1%% damage (%d%% - Max 20%%) for every (Bleed Stack on self (%d) + Bleed Stack on target (%d))\n",
+                  c->name, dmgBoost, c->Bleed[0], c2->Bleed[0]);
+        sleep(1);
+      }
+      inflictStatus(c->Bleed, 3, 5, 0, 99, 0, 99);
+      printf("\n%s gains 3 Bleed (%d) and +5 Bleed Count (%d)\n",
+             c->name, c->Bleed[0], c->Bleed[1]);
+      sleep(1);
+    }
+
+    // E.G.O Skill 3: Drown in Blood
+    if (chosenSkill == &c->skills[7]) {
+      int dmgBoost = totalBleed;
+      if (dmgBoost > 30)
+        dmgBoost = 30;
+      if (dmgBoost > 0) {
+        chosenSkill->DamageUp[0] += dmgBoost;
+        printf("\n%s deals +1%% damage (%d%% - Max 30%%) for every (Bleed Stack on self (%d) + Bleed Stack on target (%d))\n",
+               c->name, dmgBoost, c->Bleed[0], c2->Bleed[0]);
+        sleep(1);
+      }
+      inflictStatus(c->Bleed, 6, 5, 0, 99, 0, 99);
+      printf("\n%s gains 6 Bleed (%d) and +5 Bleed Count (%d)\n",
+             c->name, c->Bleed[0], c->Bleed[1]);
+      sleep(1);
+
+      if (c->Passive == 2) {
+        chosenSkill->CoinPowerBoost[0] += 2;
+        chosenSkill->DamageUp[0] += 60;
+        printf("\n%s is at 0+ SP, generates 2 Mang (望)\n - Coin Power +2 and deals +60%% damage\n",
+               c->name);
+        sleep(1);
+      }
+    }
+
+    // E.G.O Skill 4: Funeral for a Dead Bloodfiend
+    if (chosenSkill == &c->skills[8]) {
+      int dmgBoost = totalBleed;
+      if (dmgBoost > 50)
+        dmgBoost = 50;
+      if (dmgBoost > 0) {
+        chosenSkill->DamageUp[0] += dmgBoost;
+        printf("\n%s deals +1%% damage (%d%% - Max 50%%) for every (Bleed Stack on self (%d) + Bleed Stack on target (%d))\n",
+               c->name, dmgBoost, c->Bleed[0], c2->Bleed[0]);
+        sleep(1);
+      }
+      inflictStatus(c->Bleed, 10, 5, 0, 99, 0, 99);
+      printf("\n%s gains 10 Bleed (%d) and +5 Bleed Count (%d)\n",
+             c->name, c->Bleed[0], c->Bleed[1]);
+      sleep(1);
+
+      if (c->Passive == 2) {
+        chosenSkill->CoinPowerBoost[0] += 3;
+        chosenSkill->DamageUp[0] += 90;
+        printf("\n%s is at 0+ SP, generates 3 Mang (望)\n - Coin Power +3 and deals +90%% damage\n",
+               c->name);
+        sleep(1);
+      }
+    }
+  }
+
+  // --------------------------------------------------------
 
   // ------------- The House of Spiders: The Middle Nursefather Outis
   // -------------
@@ -17414,7 +18039,7 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
 
   // Heathcliff:Wild Hunt – buff skill2
   if (isId(c->ID, "Heathcliff:Wild Hunt") == 0 &&
-      (chosenSkill == &c->skills[1]) && c2->Sinking[0] >= 5) {
+      (chosenSkill == &c->skills[1]) && c2->Sinking[0] >= 3) {
 
     int gain = c2->Sinking[0] / 3;
 
@@ -18588,15 +19213,13 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
   // --------------------- Roland --------------------------
 
   // Roland – Shin (心) - The Black Silence
-  if (isId(c->ID, "Fixer grade 9?") == 0 && isId(c2->ID, "Binah") == 0 &&
-      c2->Passive == 1) {
+  if (isId(c->ID, "Fixer grade 9?") == 0 && ((isId(c2->ID, "Binah") == 0 && c2->Passive == 1) || (isId(c2->ID, "The Red Gaze Vergilius") == 0 && c2->Passive == 2))) {
 
-    int BaseBuff = ((abs(c2->Sanity - c->Sanity)) / 10);
-    int DmgBuff = 10 * ((abs(c2->Sanity - c->Sanity)) / 10);
+    int BaseBuff = ((abs(45 - c->Sanity)) / 8);
+    int DmgBuff = 15 * ((abs(45 - c->Sanity)) / 8);
 
     printf("\n%s has 'Shin (心) - The Black Silence', Defense +50, Offense "
-           "+15, +1 Base Power (%d) and +10%% damage (%d%%) for every 10 "
-           "different Sanity, All Skills become Unbreakable Coins\n",
+           "+15, +1 Base Power (%d) and +15%% damage (%d%%) for every 10 Sanity below 45, All Skills become Unbreakable Coins\n",
            c->name, BaseBuff, DmgBuff);
 
     *tempOffense += 15;
@@ -18607,6 +19230,14 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
     chosenSkill->Unbreakable = chosenSkill->Coins;
 
     sleep(1);
+
+    c->Passive += 5;
+    if (c->Passive > 60) c->Passive = 60;
+
+    printf("\n%s has 'Shin (心) - The Black Silence', gains 5 Black Silence (%d)\n",
+       c->name, c->Passive);
+
+     sleep(1);
   }
 
   // Roland – Buff
@@ -18829,8 +19460,7 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
   }
 
   // Roland – Skill 10 buff for shin (心)
-  if (isId(c->ID, "Fixer grade 9?") == 0 && isId(c2->ID, "Binah") == 0 &&
-      c2->Passive == 1 && (chosenSkill == &c->skills[9])) {
+  if (isId(c->ID, "Fixer grade 9?") == 0 && ((isId(c2->ID, "Binah") == 0 && c2->Passive == 1) || (isId(c2->ID, "The Red Gaze Vergilius") == 0 && c2->Passive == 2)) && (chosenSkill == &c->skills[9])) {
 
     int buff = c->Passive / 2;
     if (buff > 10)
@@ -20026,7 +20656,7 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
   // ----------------------------
 
   // Dawn Office Fixer Sinclair - Skill Buff base form
-  if (isId(c->ID, "Dawn Office Fixer Sinclair") == 0 && c->Sanity >= 10) {
+  if (isId(c->ID, "Dawn Office Fixer Sinclair") == 0 && c->Sanity >= 10 && !c->skills[3].active) {
 
     chosenSkill->ClashPower[0] += c->Sanity / 10;
 
@@ -20424,9 +21054,9 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
   if (isId(c->ID, "Sukuna:King of Curse") == 0 &&
       (chosenSkill == &c->skills[3]) && c->skills[3].active > 0) {
 
-    printf("\n%s consumes all 'Binding Vow - Open' to gains 1%% damage for "
+    printf("\n%s consumes all 'Binding Vow - Open' to gains 1%% damage (%d%%) for "
            "every consumed (%d)\n",
-           c->name, c->skills[3].active);
+           c->name, c->skills[3].active, c->skills[3].active);
 
     chosenSkill->DamageUp[0] += c->skills[3].active;
 
@@ -20808,13 +21438,13 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
     if (p1->Bleed[1] <= 0)
       p1->Bleed[1] = 0;
 
-    printf("\n%s takes %d Bleed damage (Count %d)\n", p1->name, damage,
-           p1->Bleed[1]);
+      damage = applyDamage(p2, p1, damage, 0, "Bleed");
+    printf("\n%s takes %d Bleed damage (Stack %d Count %d)\n", p1->name, damage,
+           p1->Bleed[0], p1->Bleed[1]);
 
     if (p1->Bleed[1] <= 0)
       p1->Bleed[0] = 0;
 
-    applyDamage(p2, p1, damage, 0, "Bleed");
   }
 
   // Bleed p2 // 0 Stack 1 Count
@@ -20827,13 +21457,12 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
     if (p2->Bleed[1] <= 0)
       p2->Bleed[1] = 0;
 
-    printf("\n%s takes %d Bleed damage (Count %d)\n", p2->name, damage,
-           p2->Bleed[1]);
+    damage = applyDamage(p1, p2, damage, 0, "Bleed");
+    printf("\n%s takes %d Bleed damage (Stack %d Count %d)\n", p2->name, damage,
+           p2->Bleed[0], p2->Bleed[1]);
 
     if (p2->Bleed[1] <= 0)
       p2->Bleed[0] = 0;
-
-    applyDamage(p1, p2, damage, 0, "Bleed");
 
     if (isId(p2->ID, "Don Quixote:The Manager of La Manchaland") == 0 &&
         s2 == &p2->skills[3] && p2->HP <= 0)
@@ -20853,7 +21482,7 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
     if (p1->skills[1].active > 5)
       p1->skills[1].active = 5;
     printf("\n%s won the Clash, gain 1 Violet Flame Enchant (%d)\n", p1->name,
-           p1->skills[1].active = 5);
+           p1->skills[1].active);
 
     sleep(1);
   }
@@ -21290,7 +21919,7 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
     if (p2->Passive < 0)
       p2->Passive = 0;
     p2->ProtectionDown[0] += 40;
-    printf("\n%s lost the Clash, loses 10 Black Silence (%d), take +40%% "
+    printf("\n%s lost the Clash, loses 10 Black Silence (%d), takes +40%% "
            "damage, and gains -5 Defense for this Encounter\n",
            p2->name, p2->Passive);
 
@@ -22533,7 +23162,9 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
 
         if (ClashPity)
           ClashPity = 0;
-
+        if (isId(p1->ID, "The Red Gaze Vergilius") == 0) {
+            printf("\n%s gains 0 Sanity (Sanity ? Clash %d)", p1->name, clashCount);
+        } else {
         if (gain < 0) {
           printf("\n%s loses %d Sanity (Sanity %d Clash %d)", p1->name, -gain,
                  p1->Sanity, clashCount);
@@ -22541,18 +23172,23 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
           printf("\n%s gains %d Sanity (Sanity %d Clash %d)", p1->name, gain,
                  p1->Sanity, clashCount);
         }
+        }
       }
 
       if (p2->hasSanity && enemyCoins <= 0) {
         int loss = calculateSanityLoss(p2, clashCount);
         updateSanity(p2, -(loss));
 
+        if (isId(p2->ID, "The Red Gaze Vergilius") == 0) {
+            printf("\n%s gains 0 Sanity (Sanity ? Clash %d)\n", p1->name, clashCount);
+        } else {
         if (loss >= 0) {
           printf("\n%s loses %d Sanity (Sanity %d Clash %d)\n", p2->name, loss,
                  p2->Sanity, clashCount);
         } else {
           printf("\n%s gains %d Sanity (Sanity %d Clash %d)\n", p2->name, -loss,
                  p2->Sanity, clashCount);
+        }
         }
       } else if (!p2->hasSanity && enemyCoins <= 0) {
         printf("\n");
@@ -22643,12 +23279,16 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         int gain = calculateSanityGain(p2, clashCount);
         updateSanity(p2, gain);
 
+        if (isId(p2->ID, "The Red Gaze Vergilius") == 0) {
+            printf("\n%s gains 0 Sanity (Sanity ? Clash %d)", p1->name, clashCount);
+        } else {
         if (gain < 0) {
           printf("\n%s loses %d Sanity (Sanity %d Clash %d)", p2->name, -gain,
                  p2->Sanity, clashCount);
         } else {
           printf("\n%s gains %d Sanity (Sanity %d Clash %d)", p2->name, gain,
                  p2->Sanity, clashCount);
+        }
         }
       }
 
@@ -22662,12 +23302,16 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
 
         updateSanity(p1, -(loss));
 
+        if (isId(p1->ID, "The Red Gaze Vergilius") == 0) {
+            printf("\n%s gains 0 Sanity (Sanity ? Clash %d)\n", p1->name, clashCount);
+        } else {
         if (loss >= 0) {
           printf("\n%s loses %d Sanity (Sanity %d Clash %d)\n", p1->name, loss,
                  p1->Sanity, clashCount);
         } else if (loss < 0) {
           printf("\n%s gains %d Sanity (Sanity %d Clash %d)\n", p1->name, -loss,
                  p1->Sanity, clashCount);
+        }
         }
       } else if (!p1->hasSanity && playerCoins <= 0) {
         printf("\n");
@@ -22710,6 +23354,13 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
     }
 
     round++;
+
+    if (clashCount >= 99 && playerCoins > 0 && enemyCoins > 0 &&
+        p1->HP > 0 && p2->HP > 0) {
+      printf("\nClash reached 99 rounds. Both Skills are canceled.\n");
+      cancelattack = 1;
+      break;
+    }
   }
 
   ClashResult result;
@@ -23310,8 +23961,8 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
     player->numSkills = 3; // <-- important
   } else if (pIndex == 7) {
     player->name = "Dawn Office Fixer Sinclair";
-    player->HP = 106;
-    player->MAX_HP = 106;
+    player->HP = 126;
+    player->MAX_HP = 126;
     player->MinSpeed = 3;
     player->MaxSpeed = 7;
     player->sanityGainBase = 15;
@@ -23799,7 +24450,7 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
 
     // 0=Atk, 1=Guard, 2=Evade, 3=Counter, 4=ClashableGuard, 5=ClashableCounter
     player->defenseSkill[0] =
-        (SkillStats){"Overdrive", 10, 5, 1, 0, 5, 1, 1, 1, 0, 1, 4};
+        (SkillStats){"Overdrive", 10, 5, 1, 3, 5, 1, 1, 1, 0, 1, 4};
 
     player->Passive = 0;           // Mana (0-1000)
     player->skills[0].active = 0;  // True Power (0-10)
@@ -23808,6 +24459,49 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
     player->skills[3].active = 0;  // Once per turn
     player->skills[10].active = 0; // Violet Burn Stack
     player->skills[11].active = 0; // Violet Burn Count
+
+    player->numDefenseSkills = 1; // <-- important
+
+    player->numSkills = 9; // <-- important
+  } else if (pIndex == 666) { // BasePower, CoinPower, Coins, Offense, Defense,
+                    // DmgMutiplier, active, Unbreakable, Copies, Clashable
+    player->name = "The Red Gaze Vergilius";
+    player->HP = 1500;
+    player->MAX_HP = 1500;
+    player->MinSpeed = 6;
+    player->MaxSpeed = 8;
+    player->immuneToPanicSkip = 1;
+      player->SanityFreezeTurns = -1;
+    player->Sanity = -46;
+    player->sanityGainBase = 0;
+    player->sanityLossBase = 0;
+    player->skills[0] =
+        (SkillStats){"Heated Puncture", 14, 2, 3, 2, -1, 1, 0, 0, 3, 1};
+    player->skills[1] =
+        (SkillStats){"Scorching Incision", 15, 2, 3, 2, -1, 1, 1, 0, 3, 1};
+    player->skills[2] =
+        (SkillStats){"Following the Flow", 18, 2, 3, 3, -1, 1, 1, 0, 2, 1};
+    player->skills[3] =
+      (SkillStats){"I Shall Open the Path", 21, 3, 3, 4, -1, 1, 1, 0, 2, 1};
+    player->skills[4] =
+      (SkillStats){"Silence", 23, 3, 4, 5, -1, 1, 1, 0, 1, 1};
+    player->skills[5] =
+      (SkillStats){"Internal Bleeding", 26, 2, 3, 5, -1, 1, 1, 3, 0, 1};
+    player->skills[6] =
+      (SkillStats){"Blinding Bloodcleaver", 27, 2, 3, 6, -1, 1, 1, 3, 0, 1};
+    player->skills[7] =
+    (SkillStats){"Drown in Blood", 35, 3, 3, 8, -1, 1, 1, 3, 0, 1};
+    player->skills[8] =
+    (SkillStats){"Funeral for a Dead Bloodfiend", 45, 1, 5, 10, -1, 1, 1, 5, 0, 1};
+
+    // 0=Atk, 1=Guard, 2=Evade, 3=Counter, 4=ClashableGuard, 5=ClashableCounter
+    player->defenseSkill[0] =
+        (SkillStats){"Evade", 10, 5, 1, 0, -1, 1, 1, 1, 0, 1, 2};
+
+    player->Passive = 0;           // Shin (心) - The Red Gaze
+    player->skills[0].active = 0;  // Blinding Blood [盲血]
+    player->skills[1].active = 0;  // Superthermogenesis
+    player->skills[3].active = 0;  // EGO
 
     player->numDefenseSkills = 1; // <-- important
 
@@ -23955,16 +24649,16 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
         "Cursed Technique - Fuga:Open [鐚]", 7, 15, 1, 6, 10, 1, 0, 0, 2, 1};
     enemy->skills[4] = (SkillStats){"Chanting", 5, 10, 1, 0, 10, 0, 0, 0, 0, 0};
     enemy->skills[5] =
-        (SkillStats){"Black Flash", 10, 5, 1, 5, 10, 1, 1, 1, 3, 1};
+        (SkillStats){"Black Flash", 10, 5, 1, 5, 10, 1, 1, 1, 2, 1};
     enemy->skills[6] =
         (SkillStats){"Know your place...", 2, 1, 5, 1, 10, 1, 1, 1, 2, 0};
     enemy->skills[7] = (SkillStats){"Cursed Technique - World Cutting Slash",
-                                    10,
+                                    20,
                                     15,
                                     1,
                                     7,
                                     10,
-                                    1.5,
+                                    1,
                                     0,
                                     1,
                                     0,
@@ -24260,8 +24954,8 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
 
   } else if (eIndex == 8) {
     enemy->name = "Fixer grade 9?";
-    enemy->HP = 1897;
-    enemy->MAX_HP = 1897;
+    enemy->HP = 3897;
+    enemy->MAX_HP = 3897;
     enemy->MinSpeed = 3;
     enemy->MaxSpeed = 7;
     enemy->sanityGainBase = -7;
@@ -24469,6 +25163,47 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
   *tempOffense += chosenSkill->Offense;
   *tempDefense += chosenSkill->Defense;
 
+
+
+  // ----------------------- The Red Gaze Vergilius --------------------------
+
+  // The Red Gaze: ศัตรูที่ใช้ Attack Skill ใส่ Vergilius ได้รับ Attack Skill Power Down 1
+  if (isId(c2->ID, "The Red Gaze Vergilius") == 0 &&
+      chosenSkill != NULL && chosenSkill->skillType == 0) {
+    c->AttackSkillPowerDown[0] += 1;
+    printf("\n%s gains 1 Attack Skill Power Down from %s's 'The Red Gaze'\n",
+           c->name, c2->name);
+    sleep(1);
+  }
+
+  // The Red Gaze Vergilius: Blinding Blood [盲血] & Bloody Tears
+  if (isId(c->ID, "The Red Gaze Vergilius") == 0) {
+    if (c->skills[0].active > 0 && c->skills[9].active != TurnCount) {
+      c->skills[9].active = TurnCount;
+      int bb = c->skills[0].active;
+      inflictStatus(c2->Bleed, bb * 3, 0, 0, 99, 0, 99);
+      printf("\n%s gains %d Bleed Stack (%d) from Blinding Blood [盲血] (%d); effect expires\n",
+             c2->name, bb * 3, c2->Bleed[0], bb);
+      c->skills[0].active = 0;
+      sleep(1);
+    }
+
+    if (chosenSkill != NULL && (chosenSkill->skillType == 0)  && c->skills[10].active != TurnCount) {
+      c->skills[10].active = TurnCount;
+      int selfDmg = (int)(c->MAX_HP * 0.03f);
+      if (c->HP > 1 && selfDmg > 0) {
+        applyDamage(NULL, c, selfDmg, 0, NULL);
+        if (c->HP < 1)
+          c->HP = 1;
+        printf("\n%s takes %d fixed damage from 'Bloody Tears' (HP %.2f Shield %.2f)\n",
+               c->name, selfDmg, c->HP, c->Shield + c->TempShield);
+        sleep(1);
+      }
+    }
+  }
+
+  // --------------------------------------------------------
+  
   // -------------- The House of Spiders: The Middle Nursefather Outis
   // --------------
 
@@ -24982,20 +25717,31 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
 
   // Heishou Pack - You Branch Adept Heathcliff - Bloody Storm of Blades
   if (isId(c->ID, "Heishou Pack - You Branch Adept Heathcliff") == 0 &&
-      c->HP <= c->MAX_HP * 0.8) {
+      c->HP <= c->MAX_HP * 0.9) {
 
-    int gain = ((c->MAX_HP - c->HP) / c->MAX_HP) / 0.2;
-    if (gain > 3)
-      gain = 3;
+    if (c->HP == 1) {
+    int gain = 10;
 
     *tempOffense += gain;
     *tempDefense += gain;
 
-    printf("\n%s gains 1 Offense (%d) and 1 Defense (%d) for every 20%% "
-           "missing HP (Max 3 each)\n",
+    printf("\n%s is at 1 HP, gains 10 Offense and 10 Defense\n",
+           c->name);
+
+    } else {
+
+    int gain = ((c->MAX_HP - c->HP) / c->MAX_HP) / 0.1;
+    if (gain > 9)
+      gain = 9;
+
+    *tempOffense += gain;
+    *tempDefense += gain;
+
+    printf("\n%s gains 1 Offense (%d) and 1 Defense (%d) for every 10%% missing HP (Max 9 each)\n",
            c->name, gain, gain);
 
     sleep(1);
+    }
   }
 
   // Heishou Pack - You Branch Adept Heathcliff - Skill 3 coins
@@ -25224,7 +25970,83 @@ void handleTurnStart(Character *player, Character *enemy,
     sleep(3);
   }
 
+  // ---------------- The Red Gaze Vergilius ----------------
+  if (isId(player->ID, "The Red Gaze Vergilius") == 0) {
+    // ปลด Effloresced E.G.O::Lavacrum Sanguinis (เมื่อถึงเทิร์น 15+ หรือ HP <= 50%)
+    if (player->skills[3].active == 0 &&
+        (TurnCount >= 16 || player->HP <= player->MAX_HP * 0.50f)) {
+      player->skills[3].active = 1; // เปิดสถานะ E.G.O
+
+      // ลบ Base Skills (0..4) ออกจาก Pool
+      for (int i = 0; i <= 4; i++) {
+        player->skills[i].Copies = -1;
+      }
+
+      // เปิดใช้งานเซต E.G.O Manifestation Skills (5..8)
+      player->skills[5].Copies = 3; // Internal Bleeding
+      player->skills[6].Copies = 2; // Blinding Bloodcleaver
+      player->skills[7].Copies = 2; // Drown in Blood
+      player->skills[8].Copies = 1; // Funeral for a Dead Bloodfiend
+
+      // สุ่มสกิลใหม่ทั้งหมด (Slot 1, Slot 2, Next Skill) ด้วย lastUnused = -1
+      getSkills(player, playerSkill1, playerSkill2, playerSkill3, -1,
+                player->numSkills);
+
+      printf("\n%s manifests 'Effloresced E.G.O::Lavacrum Sanguinis'!\n",
+             player->name);
+      sleep(1);
+
+      printf("\n%s: \"I crown and mitre you over yourself.\"\n",
+             player->name);
+      sleep(1);
+    }
+
+    // E.G.O Passive: ได้รับ Haste 3 ทุกเทิร์น
+    if (player->skills[3].active == 1 && player->HP > 0) {
+      player->Haste[0] += 3;
+      printf("\n%s gains 3 Haste from 'Effloresced E.G.O::Lavacrum Sanguinis'\n",
+             player->name);
+      sleep(1);
+    }
+
+    // Shin (心) - The Red Gaze
+    if (player->Passive == 1) {
+      player->Passive = 2;
+    }
+    if (player->Passive == 2 && player->HP > 0) {
+      player->DamageUp[0] += 50;
+      printf("\n%s has 'Shin (心) - The Red Gaze' (Deal +50%% damage)\n",
+             player->name);
+      sleep(1);
+    }
+
+    // Blood Barrier: ได้รับ Shield HP ทุกเทิร์น
+    if (player->HP > 0) {
+      int shieldGain = (int)(player->MAX_HP * 0.2f);
+      player->TempShield += shieldGain;
+      printf("\n%s gains %d Shield from 'Blood Barrier' (Shield %.2f)\n",
+             player->name, shieldGain, player->Shield + player->TempShield);
+      sleep(1);
+    }
+  }
+
+  // ----------------------------------------------------------------
+  
   // ---------------- The House of Spiders: The Middle Nursefather Outis ----------------
+
+  // The House of Spiders: The Middle Nursefather Outis – When hit
+  if (isId(player->ID,
+           "The House of Spiders: The Middle Nursefather Outis") == 0 && player->skills[10].active < 2 &&
+      player->skills[12].active >= 3) {
+
+    if (player->skills[3].active == 0 &&
+        player->HP <= player->MAX_HP * 0.5 &&
+        !player->defenseSkill[4].active) {
+        player->skills[3].active += 3;
+        player->defenseSkill[4].active = 1; // flag once per encounter
+      printf("\n%s is at -50%% HP, gain 3 Ridiculous Grit\n", player->name);
+    }
+  }
 
   // The House of Spiders: The Middle Nursefather Outis - at 15 The Middle - Grudge
   if (isId(player->ID, "The House of Spiders: The Middle Nursefather Outis") ==
@@ -25692,6 +26514,10 @@ void handleTurnStart(Character *player, Character *enemy,
   if (isId(enemy->ID, "The Middle Nursefather - Matthias") == 0) {
 
     float hpRate = enemy->HP / enemy->MAX_HP;
+
+    if (isId(player->ID, "The Red Gaze Vergilius") == 0) {
+      hpRate -= 0.3f;
+    }
 
     if (hpRate <= 0.7 && enemy->skills[9].active == 0 &&
         enemy->skills[4].Coins > 0) {
@@ -26443,7 +27269,7 @@ void handleTurnStart(Character *player, Character *enemy,
     player->skills[2].Unbreakable = 0;
 
     if (player->Passive >= 20 && player->HP <= player->MAX_HP * 0.5)
-      player->skills[2].Copies = 3; // S3 Pity
+      player->skills[2].Copies = 6; // S3 Pity
     else
       player->skills[2].Copies = 1;
   }
@@ -26602,10 +27428,10 @@ void handleTurnStart(Character *player, Character *enemy,
     player->DamageUp[0] += 10 * player->Passive;
     player->ProtectionUp[0] += take;
 
-    printf("\n%s gains 1 'Volatile Passion' and gain +%d Burn Stack, gain 1 "
+    printf("\n%s gains 1 'Volatile Passion' and gain +%d Burn Stack (%d), gain 1 "
            "Final Power (%d - Max 5), gain +10%% Damage (%d%% - Max 50%%) and "
            "Take -10%% Damage (%d%% - Max 50%%) for every stack (%d)\n",
-           player->name, burn, power, damage, take, player->Passive);
+           player->name, burn, player->Burn[0], power, damage, take, player->Passive);
 
     sleep(1);
   }
@@ -27336,29 +28162,11 @@ void handleTurnEnd(Character *player, Character *enemy,
     if (player->Burn[1] <= 0)
       player->Burn[1] = 0;
 
-    if (isId(player->ID, "Dawn Office Fixer Sinclair") == 0 &&
-        !player->skills[3].active)
-      damage *= 0.7;
-    if (isId(player->ID, "Dawn Office Fixer Sinclair") == 0 &&
-        player->skills[3].active)
-      damage *= 0.5;
-    if (isId(player->ID, "Dawn Office Fixer Sinclair") == 0 &&
-        player->Burn[1] >= 1 && player->Passive > 0) {
-      int reductionPercent = player->Passive * 5;
-      if (reductionPercent > 40)
-        reductionPercent = 40; // Cap ไว้ที่ 40% ตามเงื่อนไข
-
-      // คำนวณตัวคูณ เช่น ลด 40% คือคูณ 0.6
-      float extraMultiplier = (100 - reductionPercent) / 100.0f;
-      damage *= extraMultiplier;
-    }
-
+    damage = applyDamage(enemy, player, damage, 0, "Burn");
     printf("\n%s takes %d Burn damage (Stack %d Count %d)\n", player->name,
            damage, player->Burn[0], player->Burn[1]);
 
     sleep(1);
-
-    applyDamage(enemy, player, damage, 0, "Burn");
 
     if (player->Burn[1] <= 0)
       player->Burn[0] = 0;
@@ -27381,29 +28189,11 @@ void handleTurnEnd(Character *player, Character *enemy,
     if (enemy->skills[11].active <= 0)
       enemy->skills[11].active = 0;
 
-    if (isId(player->ID, "Dawn Office Fixer Sinclair") == 0 &&
-        !player->skills[3].active)
-      damage *= 0.7;
-    if (isId(player->ID, "Dawn Office Fixer Sinclair") == 0 &&
-        player->skills[3].active)
-      damage *= 0.5;
-    if (isId(player->ID, "Dawn Office Fixer Sinclair") == 0 &&
-        player->Burn[1] >= 1 && player->Passive > 0) {
-      int reductionPercent = player->Passive * 5;
-      if (reductionPercent > 40)
-        reductionPercent = 40; // Cap ไว้ที่ 40% ตามเงื่อนไข
-
-      // คำนวณตัวคูณ เช่น ลด 40% คือคูณ 0.6
-      float extraMultiplier = (100 - reductionPercent) / 100.0f;
-      damage *= extraMultiplier;
-    }
-
+    damage = applyDamage(enemy, player, damage, 0, "Burn");
     printf("\n%s takes %d Burn damage (Stack %d Count %d)\n", player->name,
            damage, enemy->skills[10].active, enemy->skills[11].active);
 
     sleep(1);
-
-    applyDamage(enemy, player, damage, 0, "Burn");
 
     if (enemy->skills[11].active <= 0)
       enemy->skills[10].active = 0;
@@ -27508,6 +28298,63 @@ void handleTurnEnd(Character *player, Character *enemy,
 
   //-------------------------------------------------------------------------
 
+
+
+
+
+
+
+
+// ------------------ The Red Gaze Vergilius ------------------
+
+  // The Red Gaze Vergilius - Turn End
+  if (isId(player->ID, "The Red Gaze Vergilius") == 0) {
+    if (enemy->HP > 0 && enemy->HP >= enemy->MAX_HP * 0.5f) {
+      enemy->Bind[1] += 3;
+      printf("\n%s inflicts 3 Bind next turn on %s\n", player->name, enemy->name);
+      sleep(1);
+    }
+
+    if (player->skills[1].active > 0 && enemy->HP > 0) {
+      int dmg = (int)(enemy->MAX_HP * (player->skills[1].active * 0.005f));
+      if (dmg < 1)
+        dmg = 1;
+      applyDamage(player, enemy, dmg, 0, NULL);
+      printf("\n%s takes %d fixed damage from 'Superthermogenesis' (%d Stack); effect expires\n",
+             enemy->name, dmg, player->skills[1].active);
+      player->skills[1].active = 0;
+      sleep(1);
+    }
+
+    if (player->skills[0].active > 0 && enemy->HP > 0) {
+      int bb = player->skills[0].active;
+      enemy->Bind[1] += bb;
+      int dmg = enemy->Bleed[0] * bb;
+      if (dmg > 0) {
+        applyDamage(player, enemy, dmg, 0, NULL);
+      }
+      printf("\n%s gains %d Bind next turn and takes %d damage from Blinding Blood [盲血] (%d)\n",
+             enemy->name, bb, dmg, bb);
+      sleep(1);
+    }
+
+    if (player->Passive == 0 &&
+        (player->HP <= player->MAX_HP * 0.65f || TurnCount >= 8)) {
+      player->Passive = 1; // เปิดใช้ในเทิร์นถัดไป
+      printf("\n%s will gain 'Shin (心) - The Red Gaze' next turn\n",
+             player->name);
+      sleep(1);
+
+      if (isId(enemy->ID, "Fixer grade 9?") == 0) {
+        printf("\n%s gains 'Shin (心) - The Black Silence' next turn (Defense +50, Offense "
+               "+15, +1 Base Power and +15%% damage for every 10 Sanity below 45, All Skills become Unbreakable Coins) and at Comat Start, gain 5 Black Silence\n",
+               enemy->name);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------
+
   // ------------------------ The House of Spiders: The Middle Nursefather Outis
   // ----------------------------
 
@@ -27569,17 +28416,37 @@ void handleTurnEnd(Character *player, Character *enemy,
       sleep(1);
     }
 
+    // The House of Spiders: The Middle Nursefather Outis – When hit
+    if (isId(player->ID,
+             "The House of Spiders: The Middle Nursefather Outis") == 0 &&
+        player->skills[12].active >= 3) {
+
+      if (player->skills[3].active == 0 &&
+          player->HP <= player->MAX_HP * 0.5 &&
+          !player->defenseSkill[4].active) {
+          player->skills[3].active += 3;
+          player->defenseSkill[4].active = 1; // flag once per encounter
+        printf("\n%s is at -50%% HP, gain 3 Ridiculous Grit\n", player->name);
+      }
+    }
+
     // Recover from the first Stagger during the encounter and gain Grudge.
-    if (player->Stagger > 0 && !player->skills[11].active && player->HP > 0) {
+    if ((player->Stagger > 0 || player->HP <= player->MAX_HP * 0.75) && !player->skills[11].active && player->HP > 0) {
       player->skills[11].active = 2;
       player->Stagger = 0;
       player->skills[4].active += 15;
       if (player->skills[4].active > 15)
         player->skills[4].active = 15;
-      printf(
-          "\n%s recovers from Stagger and gains 15 The Middle - Grudge (%d)\n",
+      if (player->Stagger > 0) {
+      printf("\n%s recovers from Stagger\n",
+          player->name);
+      sleep(1);
+      }
+
+      printf("\n%s is Stagger or at 75%% HP or less, gains 15 The Middle - Grudge (%d)\n",
           player->name, player->skills[4].active);
       sleep(1);
+      
       printf("\n%s: \"Haha! It's been so long. I'm actually kinda winded!\"\n",
              player->name);
       sleep(1);
@@ -28192,6 +29059,14 @@ void handleTurnEnd(Character *player, Character *enemy,
       playerSkillUsed == &player->defenseSkill[0] &&
       player->skills[0].active <= 0) {
 
+    if (player->Stagger > 0) {
+      player->Stagger = 0;
+
+      printf("\n%s recovers from 'Stagger'\n", player->name);
+
+      sleep(1);
+    }
+
     player->skills[0].active++;
     if (player->skills[0].active > 3)
       player->skills[0].active = 3;
@@ -28382,10 +29257,10 @@ void handleTurnEnd(Character *player, Character *enemy,
 
       sleep(1);
 
-      enemy->ProtectionDown[1] += 20;
-      enemy->ClashPowerDown[1] += 2;
+      enemy->ProtectionDown[1] += 50;
+      enemy->ClashPowerDown[1] += 5;
 
-      printf("\n%s gains +20%% Take Damage Up next turn and 2 Clash Power Down "
+      printf("\n%s gains +50%% Take Damage Up next turn and 5 Clash Power Down "
              "next turn\n",
              enemy->name);
 
@@ -28514,11 +29389,13 @@ void handleTurnEnd(Character *player, Character *enemy,
 
     sleep(1);
 
-    enemy->DamageUp[1] += enemy->Passive * 2;
+    int buffdamage = 2 + (3 * gainpermissing);
 
-    printf("\n%s gains +2%% damage (%d%%) for every Black Silence (%d) next "
+    enemy->DamageUp[1] += enemy->Passive * buffdamage;
+
+    printf("\n%s gains +%d%% damage (%d%%) for every Black Silence (%d) next "
            "turn\n",
-           enemy->name, enemy->Passive * 2, enemy->Passive);
+           enemy->name, buffdamage, enemy->Passive * buffdamage, enemy->Passive);
 
     sleep(1);
   }
@@ -28562,16 +29439,16 @@ void handleTurnEnd(Character *player, Character *enemy,
 
     updateSanity(player, -(Spend));
 
-    int ShieldGain = (player->skills[0].active * 2) > 40
+    int ShieldGain = (player->skills[0].active * 3) > 40
                          ? 40
-                         : (player->skills[0].active * 2);
+                         : (player->skills[0].active * 3);
     int Shield = (ShieldGain / 100.0f) * player->MAX_HP;
 
     player->Shield += Shield;
 
     printf("\n%s uses 'Reload', Spends %d Sanity (%d) to gain 20 The Living & "
            "The Departed and gain Shield HP equal to (Butterfly on the target "
-           "x 2)%% of Max HP. (%d%% - Max 40%%) (%d - Shield %.2f)\n",
+           "x 3)%% of Max HP. (%d%% - Max 40%%) (%d - Shield %.2f)\n",
            player->name, Spend, player->Sanity, ShieldGain, Shield,
            player->Shield);
 
@@ -28807,7 +29684,7 @@ void handleTurnEnd(Character *player, Character *enemy,
     player->ID = "Sancho:The Second Kindred of Don Quixote";
     player->Sanity = 0;
     player->sanityGainBase = 6;
-    player->sanityLossBase = 4;
+    player->sanityLossBase = 10;
     player->immuneToPanicSkip = 1;
     player->Passive = 1;
 
@@ -29060,6 +29937,11 @@ void handleTurnEnd(Character *player, Character *enemy,
     player->defenseSkill[0].BasePower += 5;
     player->defenseSkill[0].CoinPower += 5;
 
+    for (int i = 0; i <= 9; i++) {
+          player->skills[i].BasePower += 20;
+          player->defenseSkill[i].BasePower += 20;
+    }
+
     printf("\n%s is at 50%% or less HP, 'Serious' activated! increase HP and Max "
            "HP to 1150, gains +100%% damage and 5 Final Power for one turn; "
            "then gain new Skills set (Once per Encounter) (Cannot be defeat "
@@ -29069,10 +29951,9 @@ void handleTurnEnd(Character *player, Character *enemy,
     sleep(1);
 
     if (isId(enemy->ID, "Fixer grade 9?") == 0) {
-      printf("\n%s gains 'Shin (心) - The Black Silence', Defense +50, Offense "
-             "+15, +1 Base Power and +10%% damage for every 10 different "
-             "Sanity, All Skills become Unbreakable Coins\n",
-             enemy->name);
+      printf("\n%s gains 'Shin (心) - The Black Silence' next turn (Defense +50, Offense "
+         "+15, +1 Base Power and +15%% damage for every 10 Sanity below 45, All Skills become Unbreakable Coins) and at Comat Start, gain 5 Black Silence\n",
+         enemy->name);
     }
   }
 
@@ -29171,9 +30052,6 @@ void handleTurnEnd(Character *player, Character *enemy,
       printf("\n%s has recovered from STAGGER!\n", player->name);
     }
   }
-
-  clearTurnEffects(player);
-  resetCharacterSkillsBuffs(player);
 
   if (isId(enemy->ID, "Evil Bandit") == 0 && enemy->HP <= 0) {
 
@@ -29871,16 +30749,7 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
       printf(" (Shield %.2f)", enemy.Shield + enemy.TempShield);
     printf("\n");
 
-    if (player->hasSanity || enemy.hasSanity) {
-      printf("[Sanity] ");
-      if (player->hasSanity)
-        printf("%s: %d (%s) ", player->name, player->Sanity,
-               getSanityStatus(player));
-      if (enemy.hasSanity)
-        printf("| %s: %d (%s)", enemy.name, enemy.Sanity,
-               getSanityStatus(&enemy));
-      printf("\n");
-    }
+    printSanityStatusLine(player, &enemy);
 
     // ---------- Before Fight -----------
 
@@ -30544,6 +31413,13 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
       handleTurnEnd(&enemy, player, enemySkillEffective, playerSkillEffective);
       handleTurnEnd(player, &enemy, playerSkillEffective, enemySkillEffective);
     }
+
+    // หมุน Effect [1] -> [0] และรีเซ็ตบัฟสกิลหลังจากทั้งสองฝั่งรัน Turn End เสร็จแล้ว
+    clearTurnEffects(player);
+    resetCharacterSkillsBuffs(player);
+    clearTurnEffects(&enemy);
+    resetCharacterSkillsBuffs(&enemy);
+    
     EffectOrderFirst = -1;
 
     // roll skill ใหม่หลังเลือกแล้ว (สำหรับ turn หน้า)
@@ -30708,9 +31584,7 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
       printf(" (Shield %.2f)", boss->Shield + boss->TempShield);
     printf("\n");
 
-    if (player->hasSanity)
-      printf("[Sanity] %s: %d (%s)\n", player->name, player->Sanity,
-             getSanityStatus(player));
+    printSanityStatusLine(player, boss);
 
     // Apply passives and forced-skill logic by Speed.
     if (EffectOrderFirst == 0) {
@@ -31373,6 +32247,13 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
       handleTurnEnd(boss, player, enemySkillEffective, playerSkillEffective);
       handleTurnEnd(player, boss, playerSkillEffective, enemySkillEffective);
     }
+
+    // หมุน Effect [1] -> [0] และรีเซ็ตบัฟสกิลหลังจากทั้งสองฝั่งรัน Turn End เสร็จแล้ว
+    clearTurnEffects(player);
+    resetCharacterSkillsBuffs(player);
+    clearTurnEffects(boss);
+    resetCharacterSkillsBuffs(boss);
+    
     EffectOrderFirst = -1;
 
     // roll skill ใหม่หลังเลือกแล้ว (สำหรับ turn หน้า)
@@ -31480,6 +32361,11 @@ int main() {
                  "in order to hunt shadow, now come ate me\x1b[0m\n");
           sleep(1);
           selected_identity = 110; // Internal flag for Shadow
+        } else if (strcasecmp(secret_code, "TheGuide") == 0 ||
+                   strcasecmp(secret_code, "RedGaze") == 0) {
+          printf("\n\x1b[1;31m[!!!]: When you lose sight of your path, when you no longer know which road to take... the guide shall show you the way\x1b[0m\n");
+          sleep(1);
+          selected_identity = 667; // Internal flag for Vergilius
         } else {
           printf(
               "\n[...]: The mirror returns to normal... nothing happened.\n");
@@ -31496,6 +32382,8 @@ int main() {
       targetIndex = 88; // Binah
     else if (selected_identity == 110)
       targetIndex = 110; // Shadow
+      else if (selected_identity == 667)
+        targetIndex = 667; // Vergilius
     else
       targetIndex = -1;
 
@@ -31714,7 +32602,8 @@ int main() {
             "\n 1. Dullahan\n If this unit equipped Defense Skills and does "
             "not have 'Dullahan', gain 1 'Dullahan' next turn (Max 3), Offense "
             "+3, Defense -3, Raise Min & Max Speed by 1"
-            " - If this unit equipped Defense Skills while having 'Dullahan'\n"
+          "\n - If this unit has 'Stagger', snap out from 'Stagger'\n"
+            "\n - If this unit equipped Defense Skills while having 'Dullahan'\n"
             "  · Turn End: loses all 'Dullahan'.\n"
             " - Turn End: When this unit's mounts 'Dullahan', gain 1 "
             "'Dullahan' (Max 3), lose 5 Sanity (if this unit's Sanity at -25 "
@@ -32023,10 +32912,10 @@ int main() {
                "equal to (Butterfly/3; Min 1) instead\n"
                " On attack enemy with 'Butterfly', if enemy's Sanity less than "
                "0 (enemy with loses Sanity on Clash Win, more than 0 Sanity "
-               "instead), or without Sanity, deal (Butterfly/2 - enemy's "
-               "Sanity/5) fixed damage (deals (Butterfly/2 + enemy's Sanity/5) "
+               "instead), or without Sanity, deal (Butterfly - enemy's "
+               "Sanity/5) fixed damage (deals (Butterfly + enemy's Sanity/5) "
                "fixed damage to enemy with loses Sanity on Clash Win; deals "
-               "(Butterfly/2) fixed damage to enemy without Sanity; rounded "
+               "(Butterfly) fixed damage to enemy without Sanity; rounded "
                "down)\n"
                " Turn End: Reduce this effect by half (Rounded down)\n");
         printf(
@@ -32035,7 +32924,7 @@ int main() {
             "attacking, stop attack and use 'Reload' instead, when 'Reload' is "
             "used, spend (30 - (The Living & The Departed))/2 Sanity to gain "
             "20 'The Living & The Departed' and gain Shield HP equal to "
-            "(Butterfly on the target x 2)%% of Max HP. (Max 40%%)\n");
+            "(Butterfly on the target x 3)%% of Max HP. (Max 40%%)\n");
         printf("\n 4. FromTheCoffinAButterflyTakesFlight\n On Clash Win: Enemy "
                "loses Sanity based on Skills used (Enemy with loses Sanity on "
                "Clash Win, gains Sanity instead; enemy without Sanity gains "
@@ -32207,11 +33096,12 @@ int main() {
 
         printf("\n 3. Gamefowl\n Cannot be fall below 1 HP due to Burn damage. "
                "When use certain skills gains Burn\n");
-        printf("\n 4. Bloody Storm of Blades\n Combat Start: gain 1 Offense Up "
-               "and 1 Defense Up for every 20%% missing HP on self (Max 3)\n");
+        printf("\n 4. Bloody Storm of Blades\n Combat Start: gain 1 Offense Up and 1 Defense Up for every 10%% missing HP on self (Max 9 each)\n"
+              " - At 1 HP, gain 10 Offense Up and 10 Defense Up instead\n");
         printf("\n 5. Bloodflame [血炎]\n Gain by using certain Skills (Max 3 "
                "Stack)\n"
                " - When attack heal 3 Sanity (Max 3 times per turn)\n"
+               " - Deal +1%% damage for Burn on self (Max 30%%)\n"
                " · At 45+ Sanity, gain 1 Offense for next turn instead\n"
                " - Turn Start: Gain 1 Haste\n"
                " - Turn End: Lose 1 Stack\n");
@@ -32570,7 +33460,7 @@ int main() {
             "unit tossing the Attack Skill's Coins or Clashing end for one "
             "round, take fixed damage equal to (Stack); then lose 1 Count. "
             "When reach 0 Count, loses all Stack too (Max 99 Stack/Count)\n");
-        printf("\n 5. Gaze\n Inflict by certain skill, Take +20%% damage, when "
+        printf("\n 5. Gaze\n Inflicted by certain skill, Take +20%% damage, when "
                "hit by an enemy, Enemy's Attack End: Enemy gains 5 Sanity; "
                "then loses 'Gaze'. Turn End: loses this effect\n");
         printf("\n 6. Such Filth\n Before getting attack by Skill, If this "
@@ -33046,7 +33936,7 @@ int main() {
             "turn)\n"
             " - Turn End: Lose 1 Stack\n"
 
-            "\n When Staggered for the first time in this Encounter, recover "
+            "\n When Staggered, or HP at 75%% or less HP for the first time in this Encounter, recover "
             "from Stagger at Turn End and gain 15 \x1b[0;33mThe Middle - "
             "Grudge\x1b[0m (excluding forced Staggers)\n"
 
@@ -33294,7 +34184,7 @@ int main() {
             "and 5 Final Power for one turn; then gain new Skills set (Once "
             "per Encounter) (Cannot be defeat until this effect activated)\n");
         printf(
-            "\n 2. Fairy\n Inflict by certain Skills, Take (Fairy Stack) fixed "
+            "\n 2. Fairy\n Inflicted by certain Skills, Take (Fairy Stack) fixed "
             "damage addition for every hit, if this unit's in activated 'An "
             "Arbiter', Take (0.5 x Fairy Stack)%% Max HP fixed damage addition "
             "for every hit instead. Turn End: Take (Fairy Stack) fixed true "
@@ -33417,7 +34307,7 @@ int main() {
 
             "\n\x1b[0;33mTrue Power\x1b[0m\n"
             " - Max Stack: 10\n"
-            " - Gain 1 Offense Level Up and 1 Defense Level Up for every "
+            " - Gain 1 \x1b[0;33mOffense Level Up\x1b[0m and 1 \x1b[0;33mDefense Level Up\x1b[0m for every "
             "Stack\n"
             " - Combat Start: This unit heals Sanity equal to Stack\n"
             " - Can be consumed by Certain Skills\n"
@@ -33443,6 +34333,89 @@ int main() {
                "  - Turn Start: Gain 10 \x1b[0;31mDefense Level Down\x1b[0m, "
                "gain +5 \x1b[0;33mFinal Power Up\x1b[0m, +5 \x1b[0;33mAttack "
                "Power Up\x1b[0m, +5 \x1b[0;33mDefense Power Up\x1b[0m\n");
+      } else if (selected_identity - 1 == 666) {
+        // Taunt
+        printf("\"When you lose sight of your path, when you no longer know which road to take... the guide shall show you the way\"\n\n");
+
+        // Story / Lore
+        printf("After the events of 'Leviathan', Vergilius and Charon came into the employment of Limbus Company. As a guide, Vergilius directs the Sinners to their destination and will not get directly involved with the mission, and he will not fight unless Dante is in imminent danger. On occasion, he will enact disciplinary measures on Sinners, be it verbal or physical, to ensure the mission will not be further hampered by their behavior.\n\n");
+
+        // Description
+        printf("The Color Fixer....\n\n");
+
+        // Passive
+        printf("Passive Skills:\n");
+        printf("\n 1. Fate Lost\n Lose this Encounter if this unit is killed\n"
+          
+        "\n\x1b[1;30m One may get lost and wander onto the wrong path, but willful defiance or deviation from the flow are forbidden by \"it.\"\x1b[0m\n");
+        
+        printf("\n 2. The Guide\n Become playable\n"
+               
+        "\n\x1b[1;30m 'Following the flow...'\x1b[0m\n");
+
+        printf("\n 3. The Red Gaze\n Turn End: Inflict 3 \x1b[0;31mBind\x1b[0m next turn against enemies with 50%% or more HP\n"
+               "\n Enemies that are about to use Attack Skills against this unit gain 1 \x1b[0;31mAttack Skill Power Down\x1b[0m\n");
+
+        printf("\n 4. White-hot Gladius\n Inflict 1 \x1b[0;31mSuperthermogenesis\x1b[0m On Hit with a Gladius Skill\n"
+              
+              "\n \x1b[0;31mSuperthermogenesis\x1b[0m\n"
+              " - Turn End: Take fixed damage equal to (Stack x 0.5)%% of Max HP, then the effect expires\n");
+
+        printf("\n 5. \x1b[0;31mBlinding Blood [盲血]\x1b[0m\n Inflicted by certain Skills:\n"
+               " Gain 1 \x1b[0;31mBind\x1b[0m next turn for every Stack\n"
+               " Turn End: Take (\x1b[0;31mBleed\x1b[0m Stack x This effect's Stack) HP damage\n"
+               " Combat Start: Gain 3 \x1b[0;31mBleed\x1b[0m for every Stack, then expire\n"
+
+               "\n\x1b[1;30m \"If blood can be contained within a gaze, it can also be accumulated and condensed for piercing. It can also, of course, be used to blind. Okay?\"\x1b[0m\n");
+
+        printf("\n 6. Bloody Tears\n On Attack Skill Use: Take 3%% of max HP as fixed damage (this damage cannot kill this unit)\n"
+               "On Hit with a Skill: Heal 10%% of HP damage dealt\n");
+
+        printf("\n 7. Blood Barrier\n Every turn, all allies, including this unit, gains Shield HP\n");
+
+        printf("\n 8. Eyes of a Friend Who ████\n 'The Red Gaze' becomes available\n");
+
+        printf("\n 9. Shin (心) - The Red Gaze\n At 75%% HP or less HP, at the end of turn 8th, this unit gains \x1b[38;2;139;69;19mShin (心) - The Red Gaze\x1b[0m next turn\n"
+              
+              "\n \x1b[38;2;139;69;19mShin (心) - The Red Gaze\x1b[0m\n"
+              " - Deal +50%% damage\n");
+        
+        printf("\n 10. Effloresced E.G.O::Lavacrum Sanguinis\n At 50%% HP or less HP, or at the end of turn 15th, enter 'Effloresced E.G.O::Lavacrum Sanguinis' state, and gain the following effects:\n"
+              " - Gain 3 \x1b[0;33mHaste\x1b[0m every turn\n"
+              " - Become immune to \x1b[0;31mBleed\x1b[0m damage\n"
+              " - Unlocks E.G.O Manifestation Skills\n");
+
+        printf("\n 11. Bleed\n"
+           " - Max Stack: 99\n"
+           " - Max Count: 99\n"
+           " - When Inflicted by Certain Skills: At 1+ Count, or at 1+ "
+           "Stack (When triggering, at 1+ Count and 0 Stack, Count as 1 "
+           "Stack, if at 0 Count and 1+ Stack, Count as 1 Count)\n"
+           " - When this unit tossing the Attack Skill's Coins or Clashing "
+           "end for one round, take fixed damage equal to (Stack); then "
+           "lose 1 Count\n"
+           " - When reach 0 Count, loses all Stack too\n");
+        
+        printf("\n 12. Burn\n Infliction by Certain Skills:\n"
+               " - Max Stack: 99\n"
+               " - Max Count: 99\n"
+               " - At 1+ Count, or at 1+ Stack (Turn End: When triggering, at "
+               "1+ Count and 0 Stack, Count as 1 Stack, if at 0 Count and 1+ "
+               "Stack, Count as 1 Count)\n"
+               " - Turn End: Take fixed damage equal to (Stack); then lose 1 "
+               "Count.\n"
+               " - When reach 0 Count, loses all Stack too\n");
+
+        printf("\n 13. Fixed Panic\n This unit's Panic Type does not change "
+           "when inflicted with an effect that changes Panic Types. "
+           "Instead, this unit is inflicted with an effect that is "
+           "inflicted against Non-Sanity Units.\n");
+        
+        printf("\n 14. Panic Type - ???\n Cannot gain or lose Sanity\n"
+           " Low Morale:\n"
+           "  - Unobservable\n"
+           " Panic:\n"
+           "  - Unobservable\n");
       }
 
       printf("\nSkills (%d Attack Skills, %d Defense Skills):\n",
@@ -33530,6 +34503,8 @@ int main() {
     printf("You selected Binah\n");
   } else if (selected_identity == 110) {
     printf("You selected Shadow\n");
+  } else if (selected_identity == 667) {
+    printf("You selected The Red Gaze Vergilius\n");
   } else {
     printf("You selected %s\n", identity[selected_identity - 1]);
   }
@@ -33677,8 +34652,8 @@ int main() {
             "Tigermark Round, in the next 2 turn, lose all "
             "Tigermark Round; then convert the effect to Tigermark Round and "
             "gain 12 Savage Tigermark Round and reload immediately; if this "
-            "unit gained Savage Tigermark Round, gain +20%% Take "
-            "Damage Up next turn and 2 Clash Power Down next turn\n"
+            "unit gained Savage Tigermark Round, gain +50%% Take "
+            "Damage Up next turn and 5 Clash Power Down next turn\n"
 
             "\nSavage Tigermark Round\n"
             " - Unique Ammo\n"
@@ -33734,8 +34709,7 @@ int main() {
                "Tigerslayer's Perfected Flurry of Blades [超絕猛虎殺擊亂斬]'.\n"
                " - Gain when win Clash +(Clash Count) and +(Clash Count x 2) "
                "on 'Extreme Strength [極力]'\n"
-               " - Gain when attack +(Attack Coins x 2) and +(Attack Coins x "
-               "3) on 'Extreme Strength [極力]'\n"
+               " - Gain when attack +2 and +3 on 'Extreme Strength [極力]'\n"
                " Turn End: next turn, gain Haste based on the total Stack "
                "consumed this turn (1 Haste per 25 Stack; Max 5)\n");
         printf("\n 10. Tiantui Star's Blade - Overheat\n When using Skill "
@@ -34228,8 +35202,8 @@ int main() {
                "Sanity, loses ((Further from 0 Sanity/2) + (5 for every 20%% "
                "missing HP)) Sanity (Rounded down) and gain (3 + (1 for every "
                "10%% missing HP)) Black Silence, at less than 0 Sanity, loses "
-               "(5 + (5 for every 30%% missing HP)) Sanity and gain +2%% "
-               "damage for every Black Silence next ture\n");
+               "(5 + (5 for every 30%% missing HP)) Sanity and gain +(2 + (3 for every 20%% missing HP))%% "
+               "damage for every Black Silence next turn\n");
         printf("\n 4. Black Silence\n When win clash with Skills gain 3 Black "
                "Silence and gain 1 when lose clash, use for certain Skills "
                "(Max 60)\n");
@@ -34694,6 +35668,54 @@ int main() {
       }
     }
 
+    else if (strstr(player.name, "Ryoshu") != NULL ||
+               strstr(player.name, "Ryōshū") != NULL) {
+
+      printf("\n%s: \"Yoshihide...\"\n", enemy.name);
+
+      sleep(1);
+
+      printf("\n%s: \"My wayward little girl... Welcome back to the Family's "
+             "embrace.\"\n",
+             enemy.name);
+
+      sleep(1);
+
+    }
+
+      if (isId(player.ID, "The Red Gaze Vergilius") == 0) {
+
+        printf("\n%s: \"That Red eye... remind me of my wayward little girl.\n",
+               enemy.name);
+
+        sleep(1);
+
+        printf("\n%s: \"C'mere and show me how strong Color Fixer is!\"\n",
+               enemy.name);
+
+        sleep(1);
+
+        printf("\n%s: \"That Relic won't work for you.\"\n",
+               player.name);
+
+        sleep(2);
+
+        printf("\n%s gains 'Full Power against Color Fixer' (All Skills' Base Power +10, Max HP +200%% and +2.0 Damage Mutipler)\n",
+               enemy.name);
+
+        enemy.MAX_HP += enemy.MAX_HP * 2;
+         enemy.HP = enemy.MAX_HP;
+        
+        for (int i = 0; i <= 9; i++) {
+          enemy.skills[i].BasePower += 10;
+          enemy.defenseSkill[i].BasePower += 10;
+          enemy.skills[i].DmgMutiplier += 2;
+          enemy.defenseSkill[i].DmgMutiplier += 2;
+        }
+
+        sleep(1);
+    }
+
     printf("\nMoses uses ?????\n");
 
     sleep(1);
@@ -34948,16 +35970,7 @@ int main() {
         printf(" (Shield %.2f)", enemy.Shield + enemy.TempShield);
       printf("\n");
 
-      if (player.hasSanity || enemy.hasSanity) {
-        printf("[Sanity] ");
-        if (player.hasSanity)
-          printf("%s: %d (%s) ", player.name, player.Sanity,
-                 getSanityStatus(&player));
-        if (enemy.hasSanity)
-          printf("| %s: %d (%s)", enemy.name, enemy.Sanity,
-                 getSanityStatus(&enemy));
-        printf("\n");
-      }
+      printSanityStatusLine(&player, &enemy);
 
       // ------------------ Before fight -----------------------
 
@@ -35651,6 +36664,13 @@ int main() {
         handleTurnEnd(&player, &enemy, playerSkillEffective,
                       enemySkillEffective);
       }
+
+      // หมุน Effect [1] -> [0] และรีเซ็ตบัฟสกิลหลังจากทั้งสองฝั่งรัน Turn End เสร็จแล้ว
+      clearTurnEffects(&player);
+      resetCharacterSkillsBuffs(&player);
+      clearTurnEffects(&enemy);
+      resetCharacterSkillsBuffs(&enemy);
+      
       EffectOrderFirst = -1;
 
       // roll skill ใหม่หลังเลือกแล้ว (สำหรับ turn หน้า)
