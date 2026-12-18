@@ -169,12 +169,16 @@ void printSkillStatsLine(const char *side, const Character *owner,
           ? fixedCoinPower
           : skill->CoinPower + skill->CoinPowerBoost[0] + characterCoinPower;
 
-  if (skill->Unbreakable > 0) {
+int effUnbreakable = skill->Unbreakable + skill->UnbreakableUp[0];
+  if (effUnbreakable > coins)
+    effUnbreakable = coins;
+
+  if (effUnbreakable > 0) {
     printf("%s: BasePower %d | CoinPower %d | Coins %d", side, basePower,
            coinPower, coins);
     if (remainingCoins >= 0)
       printf(" | Offense %d | Defense %d | Unbreakable %d\n", offense, defense,
-             skill->Unbreakable);
+             effUnbreakable);
   } else {
     printf("%s: BasePower %d | CoinPower %d | Coins %d", side, basePower,
            coinPower, coins);
@@ -484,6 +488,69 @@ void resetCharacterSkillsBuffs(Character *c) {
   }
 }
 
+
+
+
+// --------------------- The One Who Shall Grip Sinclair - Broken Sign ---------------------
+
+static void syncBrokenSignBuffs(Character *c, SkillStats *s,
+                                int *liveTotalPower) {
+  if (c == NULL || s == NULL ||
+      isId(c->ID, "The One Who Shall Grip Sinclair") != 0)
+    return;
+
+  int stack = c->skills[2].active;
+  if (stack > 10) {
+    stack = 10;
+    c->skills[2].active = 10;
+  }
+
+  int targetBase = 0;
+  int targetAtk = 0;
+  int targetDmg = stack * 5;
+  if (targetDmg > 25)
+    targetDmg = 25;
+
+  if (stack >= 10) {
+    targetBase = 2;
+    targetAtk = 2;
+  } else if (stack >= 5) {
+    targetBase = 1;
+    targetAtk = 0;
+  }
+
+  int deltaBase = targetBase - c->skills[4].active;
+  int deltaAtk = targetAtk - c->skills[5].active;
+  int deltaDmg = targetDmg - c->skills[6].active;
+
+  if (deltaBase > 0) {
+    s->BasePowerBoost[0] += deltaBase;
+    if (liveTotalPower != NULL)
+      *liveTotalPower += deltaBase;
+    c->skills[4].active = targetBase;
+    printf("\n%s's Broken Sign (%d/10): Base Power +%d (Total +%d)\n",
+           c->name, stack, deltaBase, targetBase);
+  }
+  if (deltaAtk > 0) {
+    s->AttackPowerBoost[0] += deltaAtk;
+    c->skills[5].active = targetAtk;
+    printf("\n%s's Broken Sign (%d/10): Attack Power +%d (Total +%d)\n",
+           c->name, stack, deltaAtk, targetAtk);
+  }
+  if (deltaDmg > 0) {
+    s->DamageUp[0] += deltaDmg;
+    c->skills[6].active = targetDmg;
+    printf("\n%s's Broken Sign (%d/10): Damage Up +%d%% (Total +%d%%)\n",
+           c->name, stack, deltaDmg, targetDmg);
+  }
+}
+
+
+// ---------------------------------------------------------------
+
+
+
+
 void clearTurnSkillBuffs(Character *c) {
   if (c == NULL)
     return;
@@ -503,6 +570,7 @@ void clearTurnSkillBuffs(Character *c) {
     s->DmgMutiplierBoost[0] = 0.0f;
     s->OffenseBoost[0] = 0;
     s->DefenseBoost[0] = 0;
+    s->UnbreakableUp[0] = 0;
   }
   for (int i = 0; i < c->numDefenseSkills; i++) {
     SkillStats *s = &c->defenseSkill[i];
@@ -520,6 +588,7 @@ void clearTurnSkillBuffs(Character *c) {
     s->DmgMutiplierBoost[0] = 0.0f;
     s->OffenseBoost[0] = 0;
     s->DefenseBoost[0] = 0;
+    s->UnbreakableUp[0] = 0;
   }
 }
 
@@ -609,6 +678,64 @@ int applyDamage(Character *attacker, Character *defender, int damage,
 
   // -------------- Effect --------------
 
+  // Saikai: While a House of Spiders ally is alive, transfer HP damage taken to them
+ if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+     defender->skills[10].BasePower == 1 &&
+     defender->skills[10].DmgMutiplier > 0 && damage > 0) {
+   defender->skills[10].DmgMutiplier -= damage;
+   if (defender->skills[10].DmgMutiplier < 0)
+     defender->skills[10].DmgMutiplier = 0;
+
+   printf("\n%s transfers %d damage to %s (HP %.2f / %d)\n",
+          defender->name, damage,
+          defender->skills[10].name != NULL ? defender->skills[10].name : "House of Spiders Ally",
+          defender->skills[10].DmgMutiplier, defender->skills[10].Offense);
+
+   if (defender->skills[10].DmgMutiplier <= 0) {
+     int allyBit = defender->skills[10].CoinPower;
+     const char *allyName = defender->skills[10].name;
+     defender->skills[10].BasePower = 0;
+     defender->skills[10].CoinPower = 0;
+
+     printf("\n%s was defeated!\n",
+            allyName != NULL ? allyName : "House of Spiders Ally");
+
+     if (defender->skills[0].active < defender->skills[2].active)
+       defender->skills[0].active++;
+     printf("%s gains +1 Entanglement (%d/%d)\n", defender->name,
+            defender->skills[0].active, defender->skills[2].active);
+
+     if (defender->Passive < 4) {
+       defender->Passive++;
+       printf("%s gains +1 String Severance [絕緣] (%d/4)\n",
+              defender->name, defender->Passive);
+     }
+
+     if (!(defender->skills[14].active & allyBit)) {
+       defender->skills[14].active |= allyBit;
+       if (allyBit == 1) {
+         defender->defenseSkill[0].CoinPower += 1;
+         printf("[String Severance - Rodion] Defense Skill Coin Power +1, Base Attack Skills deal +10%% damage against targets with Shield\n");
+       } else if (allyBit == 2) {
+         for (int k = 0; k < defender->numSkills; k++) {
+          if (defender->skills[k].skillType == 0 &&
+              defender->skills[k].Unbreakable < 1) {
+            defender->skills[k].Unbreakable = 1;
+          }
+        }
+         printf("[String Severance - Yi Sang] Base Attack Skills convert final Coin to Unbreakable Coin and deal +10%% damage with Unbreakable Coins\n");
+       } else if (allyBit == 4) {
+         printf("[String Severance - Outis] Take -20%% damage; when hit, gain 1 Offense Level Up (2 times per turn)\n");
+       } else if (allyBit == 8) {
+         defender->MinSpeed += 1;
+         defender->MaxSpeed += 1;
+         printf("[String Severance - Hong Lu] Gain 'Somatic Frisson-inspiring Melody' (Min & Max Speed +1, Base Attack Skills Clash Power +1 & +10%% damage)\n");
+       }
+     }
+   }
+   return totalDealt;
+ }
+
   // ------------------ Bloodfeast ------------------------
 
   if (Type != NULL && strcmp(Type, "Bleed") == 0) {
@@ -693,11 +820,32 @@ int applyDamage(Character *attacker, Character *defender, int damage,
     if (defender->HP < 0)
       defender->HP = 0;
 
+
+      // ---------------------- Effect ----------------------
+
     // Heishou Pack - You Branch Adept Heathcliff save for lost HP
     if (isId(defender->ID, "Heishou Pack - You Branch Adept Heathcliff") == 0) {
       defender->skills[6].active += (int)(damage);
     }
   }
+
+  // The One Who Shall Grip Sinclair - The Sign (Every 5% HP lost)
+  if (isId(defender->ID, "The One Who Shall Grip Sinclair") == 0 && damage > 0) {
+    defender->skills[3].active += damage;
+    int threshold = (int)(defender->MAX_HP * 0.05f);
+    if (threshold < 1)
+      threshold = 1;
+    while (defender->skills[3].active >= threshold) {
+      defender->skills[3].active -= threshold;
+      if (defender->skills[2].active < 10) {
+        defender->skills[2].active++;
+        printf("\n%s lost 5%% HP, gains 1 Broken Sign (%d/10)\n",
+               defender->name, defender->skills[2].active);
+      }
+    }
+  }
+
+   // --------------------------------------------
 
   // ---------------------- Anti death effect ----------------------
 
@@ -1089,6 +1237,8 @@ const char *getSanityStatus(Character *c) {
       return "Mad Rampage";
     if (isId(c->ID, "The Red Gaze Vergilius") == 0)
       return "???";
+    if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0)
+      return "Mad Flame";
 
     return "PANIC";
   }
@@ -1198,11 +1348,17 @@ void applySanityDebuff(Character *c) {
     } else if (isId(c->ID, "Shadow") == 0) {
       c->DefenseLevelDown[0] += 5;
       c->PlusCoinPowerBoost[0] += 2;
-      printf("\nWhile 'Low Morale', gain 5 Defense Level Down, gain +2 Plus "
-             "Coin Boost\n");
+      printf("\nWhile 'Low Morale', %s gains 5 Defense Level Down, gain +2 Plus "
+             "Coin Boost\n", c->name);
 
       sleep(1);
-    } 
+    } else if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0) {
+      c->DefenseLevelDown[0] += 2;
+      c->MinusCoinPowerDrop[0] += 2;
+      printf("\nWhile 'Low Morale', %s gains 2 Defense Level Down and +2 Minus Coin Power Drop.\n",
+             c->name);
+      sleep(1);
+    }
   }
 
   // PANIC (-45 Sanity)
@@ -1289,9 +1445,17 @@ void applySanityDebuff(Character *c) {
       c->FinalPowerUp[0] += 5;
       c->AttackPowerUp[0] += 5;
       c->DefensePowerUp[0] += 5;
-      printf("\nWhile 'Shadō Gāden', gain 10 Defense Level Down, gain +5 Final "
-             "Power Up, +5 Attack Power Up, +5 Defense Power Up\n");
+      printf("\nWhile 'Shadō Gāden', %s gains 10 Defense Level Down, gain +5 Final "
+             "Power Up, +5 Attack Power Up, +5 Defense Power Up\n", c->name);
 
+      sleep(1);
+    } else if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0) {
+      int dmgUp = c->skills[2].active * 5;
+      c->DefenseLevelDown[0] += 5;
+      c->FinalPowerUp[0] += 3;
+      c->DamageUp[0] += dmgUp;
+      printf("\nWhile 'Mad Flame', %s gains 5 Defense Level Down, +3 Final Power Up, and +%d%% Damage Up.\n",
+             c->name, dmgUp);
       sleep(1);
     }
   }
@@ -2213,9 +2377,17 @@ void clearDebuffsOnDeath(Character *defender, Character *attacker) {
     }
   }
 
+  // Red Gaze
   if (isId(attacker->ID, "The Red Gaze Vergilius") == 0) {
     attacker->skills[0].active = 0; // Blinding Blood
     attacker->skills[1].active = 0; // Superthermogenesis
+  }
+
+  // Blade of the House of Spiders Ryōshū
+  if (attacker != NULL &&
+      isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+    attacker->skills[8].active = 0; // Phantom Trace
+    attacker->skills[9].active = 0; // Bladetrail [Afterimage]
   }
 
   // Lobotomy E.G.O::Solemn Lament Yi Sang - Butterfly
@@ -2265,6 +2437,10 @@ void clearDebuffsOnDeath(Character *defender, Character *attacker) {
   // Wild hunt
   if (isId(attacker->ID, "Heathcliff:Wild Hunt") == 0) {
     attacker->skills[4].active = 0; // Impending Ruin
+  }
+
+  if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0) {
+    attacker->skills[1].active = 0; // Nail
   }
 
   // ------------ Boss ------------
@@ -2380,6 +2556,10 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
       return;
     }
 
+    int atkEffUnbreak = atk->Unbreakable + atk->UnbreakableUp[0];
+    if (atkEffUnbreak > atk->Coins)
+      atkEffUnbreak = atk->Coins;
+
     int ClashLostAttack = 0; // ← Character's Cracking Coins in after attack
     int initialCrackedCount =
         Unbreakable; // save for use in some character's effect (This value
@@ -2387,7 +2567,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
                      // 'Unbreakable' is change in this function by -1 every
                      // loop but this doesn't change)
 
-    if (atk->Unbreakable > 0 && Unbreakable == atk->Unbreakable) {
+    if (atkEffUnbreak > 0 && Unbreakable == atkEffUnbreak) {
       ClashLostAttack = 1;
     }
 
@@ -2403,6 +2583,13 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     if (isId(attacker->ID,
              "Shadow") == 0 &&
         atk == &attacker->skills[8]) {
+
+      nodefense = 1;
+    }
+
+    // Blade of the House of Spiders Ryōshū - Skill 1-2 & 2-2
+    if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+        (atk == &attacker->skills[1] || atk == &attacker->skills[3])) {
 
       nodefense = 1;
     }
@@ -2475,8 +2662,34 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
       sleep(1);
     }
 
-    //--------------------------- Before Attack Buff
-    //----------------------------
+    //--------------------------- Before Attack Buff ----------------------------
+
+    // ---------------- The One Who Shall Grip Sinclair ----------------
+    if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0) {
+      // The Sign: Before attack while below 0 Sanity -> gain 1 Broken Sign (Max 10)
+      if (attacker->Sanity < 0 && attacker->skills[2].active < 10) {
+        attacker->skills[2].active++;
+        printf("\n%s is below 0 Sanity, gains 1 Broken Sign (%d/10)\n",
+               attacker->name, attacker->skills[2].active);
+        sleep(1);
+      }
+
+      // Cornering: below 0 Sanity -> +1% damage per 1 below 0 (Max 20%)
+      if (attacker->Sanity < 0) {
+        int corneringBonus = -attacker->Sanity;
+        if (corneringBonus > 20)
+          corneringBonus = 20;
+        atk->DamageUp[0] += corneringBonus;
+        printf("\n%s deals +1%% damage for every below 0 Sanity (%d%% - Max 20%%)\n",
+               attacker->name, corneringBonus);
+        sleep(1);
+      }
+
+      // อัปเดตบัฟ Broken Sign แบบ Real-time (เช่น ก่อนหน้ามี 4 พอ Before Attack ได้ +1 เป็น 5 บัฟ Base Power +1 และ Damage +25% ทำงานทันที!)
+      syncBrokenSignBuffs(attacker, atk, NULL);
+    }
+
+    // --------------------------------------------
 
     // Don Quixote:The Manager of La Manchaland - Skill 1-2 Buff
     if (isId(attacker->ID, "Don Quixote:The Manager of La Manchaland") == 0 &&
@@ -2585,7 +2798,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
              "The House of Spiders: The Middle Nursefather Outis") == 0 &&
       atk == &attacker->skills[6] && attacker->skills[5].active > 0) {
       
-        printf("\n%s has 'The Middle - Vengeance Tattoo [\x1b[9mGreat Sister\x1b[29m]', deals Slash damage equal to (25%% of each Coin's final damage) On Coin Hit\n", attacker->name);
+        printf("\n%s has 'The Middle - Vengeance Tattoo [\x1b[9mGreat Sister\x1b[29m]', deals damage equal to (25%% of each Coin's final damage) On Coin Hit\n", attacker->name);
 
     }
 
@@ -3717,36 +3930,36 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     printSkillStatsLine("Attack", attacker, atk, atkTempOffense, atkTempDefense,
                         atk->Coins, remainingCoins, 0, 0);
 
-    if (atk->Unbreakable > 0 && atk->Coins != atk->Unbreakable) {
+    if (atkEffUnbreak > 0 && atk->Coins != atkEffUnbreak) {
       // Condition 1: Some breakable and some unbreakable coins remaining
       if (Unbreakable > 0) {
         // Output with Cracking Coins details
         printf("Tossing %d Coins for attack (from remaining clash %d Breakable "
                "Coins and %d Unbreakable Coins (%d Cracking Coins, Halve those "
                "Coins's Damage)):\n",
-               remainingCoins, remainingCoins - atk->Unbreakable,
-               atk->Unbreakable, Unbreakable);
+               remainingCoins, remainingCoins - atkEffUnbreak,
+               atkEffUnbreak, Unbreakable);
       } else {
         // Output without Cracking Coins details
         printf("Tossing %d Coins for attack (from remaining clash %d Breakable "
                "Coins and %d Unbreakable Coins):\n",
-               remainingCoins, remainingCoins - atk->Unbreakable,
-               atk->Unbreakable);
+               remainingCoins, remainingCoins - atkEffUnbreak,
+               atkEffUnbreak);
       }
-    } else if (atk->Unbreakable > 0 && atk->Coins == atk->Unbreakable) {
+    } else if (atkEffUnbreak > 0 && atk->Coins == atkEffUnbreak) {
       // Condition 2: Only unbreakable coins remaining
       if (Unbreakable > 0) {
         // Output with Cracking Coins details
         printf(
             "Tossing %d Coins for attack (from remaining clash %d Unbreakable "
             "Coins (%d Cracking Coins, Halve those Coins's Damage)):\n",
-            remainingCoins, atk->Unbreakable, Unbreakable);
+            remainingCoins, atkEffUnbreak, Unbreakable);
       } else {
         // Output without Cracking Coins details
         printf(
             "Tossing %d Coins for attack (from remaining clash %d Unbreakable "
             "Coins):\n",
-            remainingCoins, atk->Unbreakable);
+            remainingCoins, atkEffUnbreak);
       }
     } else {
       // Condition 3: Only breakable coins remaining (atk->Unbreakable is 0 or
@@ -3781,10 +3994,18 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
       if (attacker->HP > 0 && defender->HP > 0) {
 
-        // --------------------------- Coin Buff Section
-        // ------------------------------------------
+        // --------------------------- Coin Buff Section  ------------------------------------------
 
         int CoinBuff = 0;
+
+
+
+// --------------- Blade of the House of Spiders Ryōshū ---------------
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[5] && i == remainingCoins - 1 &&
+            attacker->skills[0].active > 0) {
+          CoinBuff += attacker->skills[0].active;
+        }
 
         // ---------------------------------------- The House of Spiders: The
         // Thumb Nursefather Rodion --------------------------------
@@ -5323,6 +5544,108 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
         //-----------------------------------------
 
+         // ----------------------- Blade of the House of Spiders Ryōshū  -----------------------
+
+        // Blade of the House of Spiders Ryōshū - Skill 1-2
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[1]) {
+
+          if (i == 0) {
+            if (isId(defender->ID, "The House of Spiders: The Thumb Nursefather Rodion") == 0) {
+              printf("\n\n%s: \"I'm sick and tired of you and your Palermitan style—to hell with you!\"\n",
+                     attacker->name);
+              sleep(2);
+            } else if (isId(defender->ID, "The House of Spiders: The Index Nursefather Yi Sang") == 0) {
+              printf("\n\n%s: \"You know it, don't you? It's pointless to predict these moves.\"\n",
+                     attacker->name);
+              sleep(2);
+            } else if (isId(defender->ID, "The House of Spiders: The Middle Nursefather Outis") == 0) {
+              printf("\n\n%s: \"Be warned, it's gonna be hot! Hot as hell!\"\n",
+                     attacker->name);
+              sleep(2);
+            } else if (isId(defender->ID, "The House of Spiders: The Ring Nursefather Hong Lu") == 0) {
+              printf("\n\n%s: \"Do you hear it? Listen to the cacophonous cries of my every thread of time, all screaming to put you down!\"\n",
+                     attacker->name);
+              sleep(2);
+            }
+          }
+        }
+
+        // Blade of the House of Spiders Ryōshū - Skill 2-2
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[3]) {
+
+          if (i == 0) {
+              printf("\n\n%s: \"Dissevering to this moment's end.\"\n",
+                     attacker->name);
+              sleep(2);
+            }
+          }
+
+         // Blade of the House of Spiders Ryōshū - Skill 3-1
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[4]) {
+
+          if (i == 0) {
+              printf("\n\n%s: \"Noontide and eventide lay erased, as I sunder all until my last breath is spent.\"\n",
+                     attacker->name);
+              sleep(2);
+            }
+        }
+
+        // Blade of the House of Spiders Ryōshū - Skill 3-2 (Rend Space - Echoshear)
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[5]) {
+
+          if (i >= 1 && i < remainingCoins - 1) {
+            const int orderBits[4] = {1, 2, 4, 8};
+            const char *orderLines[4] = {
+                "The hunt comes to a close.",
+                "Pointless to predict these moves.",
+                "Bullseye!",
+                "Fare you well."};
+            int targetMatch = i - 1;
+            int found = 0;
+            for (int k = 0; k < 4; k++) {
+              if (attacker->skills[14].active & orderBits[k]) {
+                if (found == targetMatch) {
+                  printf("\n\n%s: \"%s\"\n", attacker->name, orderLines[k]);
+                  sleep(1);
+                  break;
+                }
+                found++;
+              }
+            }
+          }
+
+          if (i == remainingCoins - 1) {
+            // (ถ้าอยากให้พูดประโยคปิดเฉพาะตอนครบ 4 String Severance ให้เติม && attacker->Passive >= 4 ได้ครับ)
+            printf("\n\n%s: \"What is left to rage on... is only a desolate resentment.\"\n",
+                   attacker->name);
+            sleep(1);
+          }
+        }
+
+                 // Blade of the House of Spiders Ryōshū - Skill 3-3
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[6]) {
+
+          if (i == 0) {
+              printf("\n\n%s: \"Suffocatingly have I endured.\"\n",
+                     attacker->name);
+              sleep(2);
+               printf("\n%s: \"Desperately I have longed.\"\n",
+                     attacker->name);
+              sleep(2);
+               printf("\n%s: \"Beyond all count, I have cursed.\"\n",
+                     attacker->name);
+              sleep(2);
+            }
+        }
+
+
+        // ----------------------------------------------------------------------
+
         // ---------------------------------------- The House of Spiders: The
         // Thumb Nursefather Rodion --------------------------------
 
@@ -5942,6 +6265,93 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
         // -------------------------------------------------------
 
+         // ----------------- The One Who Shall Grip Sinclair -----------------
+
+          // The One Who Shall Grip Sinclair Skill 3 Last coins
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            atk == &attacker->skills[1]) {
+
+               if (i == remainingCoins - 1) {
+
+                if (!IsHeadHit) {
+
+          printf("\n\n%s: \"HAAA!\"\n", attacker->name);
+
+                } else {
+                  printf("\n\n%s: \"Ha...\"\n", attacker->name);
+                }
+
+          sleep(1);
+
+              }
+
+          
+        }
+
+        // The One Who Shall Grip Sinclair Skill 3 Last coins
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            atk == &attacker->skills[2]) {
+
+              if (i == 0 && i != remainingCoins - 1) {
+
+          printf("\n\n%s: \"That blight...\"\n", attacker->name);
+
+          sleep(1);
+
+              }
+
+               if (i == remainingCoins - 1) {
+
+                if (!IsHeadHit) {
+
+          printf("\n\n%s: \"I'll strip it off clean!\"\n", attacker->name);
+
+                } else {
+                  printf("\n\n%s: \"I'll strip it off clean...\"\n", attacker->name);
+                }
+
+          sleep(1);
+
+              }
+
+          
+        }
+
+        // The One Who Shall Grip Sinclair Skill 4 after Last coins
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            atk == &attacker->skills[3]) {
+
+          if (i == remainingCoins - 5) {
+
+            printf("\n\n%s: \"...To Goodness.\"\n", attacker->name);
+
+            sleep(1);
+          }
+
+          if (i == remainingCoins - 4) {
+
+            printf("\n\n%s: \"...To Ashen.\"\n", attacker->name);
+
+            sleep(1);
+          }
+
+          if (i == remainingCoins - 3) {
+
+            printf("\n\n%s: \"...To Me.\"\n", attacker->name);
+
+            sleep(1);
+          }
+
+          if (i == remainingCoins - 1) {
+
+            printf("\n\n%s: \"Purge!\"\n", attacker->name);
+
+            sleep(1);
+          }
+        }
+
+        // -------------------------------------------------------
+
         // Meursault:Blade Lineage Mentor - Skill 3
         if (isId(attacker->ID, "Meursault:Blade Lineage Mentor") == 0 &&
             (atk == &attacker->skills[2]) && i == 0) {
@@ -6523,7 +6933,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           int realCoinIndex = (atk->Coins - remainingCoins) + i;
 
           int currentUnbreakEffective =
-              (Unbreakable > atk->Unbreakable) ? Unbreakable : atk->Unbreakable;
+              (Unbreakable > atkEffUnbreak) ? Unbreakable : atkEffUnbreak;
           int RedCoinStartIndex = atk->Coins - currentUnbreakEffective;
           int isRedCoin = (realCoinIndex >= RedCoinStartIndex);
 
@@ -6657,6 +7067,56 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
           // printf("\t [Crit Additive: +%.0f%%]", critBonus);
         }
 
+
+
+        // Blade of the House of Spiders Ryōshū Buff
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+
+          if (attacker->skills[8].active > 0) {
+            totalBonusPercent += 5.0; // Phantom Trace: +5%
+          }
+          if (attacker->skills[9].active >= 10 && atk->skillType == 0) {
+            totalBonusPercent += (attacker->skills[9].active / 10); // Bladetrail: +1% per 10 Stacks
+          }
+          if ((attacker->skills[14].active & 1) &&
+              (defender->Shield > 0 || defender->TempShield > 0)) {
+            totalBonusPercent += 10.0; // Rodion death buff
+          }
+          if ((attacker->skills[14].active & 2)) {
+            int realCoinIndex = (atk->Coins - remainingCoins) + i;
+            int effUnbreak = (Unbreakable > atk->Unbreakable) ? Unbreakable : atk->Unbreakable;
+            if (effUnbreak > 0 && realCoinIndex >= atk->Coins - effUnbreak) {
+              totalBonusPercent += 10.0; // Yi Sang death buff
+            }
+          }
+          if (attacker->skills[13].active >= 10 && IsCritical &&
+              attacker->Poise[0] > 20) {
+            int surplus = attacker->Poise[0] - 20;
+            if (surplus > 10)
+              surplus = 10;
+            totalBonusPercent += surplus; // Afterimage Reverberation
+          }
+          if (attacker->skills[5].active == 1 && IsCritical) {
+            totalBonusPercent += 10.0; // Shin - Dihui Star
+          }
+
+            // Per-coin Critical Hit Damage bonuses (Only on the specific coin)
+          if (IsCritical && i == remainingCoins - 1) {
+            if (atk == &attacker->skills[3] || atk == &attacker->skills[5]) {
+              totalBonusPercent += 30.0;
+              printf("\n%s's this coin deals +30%% damage on Critical Hit",
+                     attacker->name);
+            } else if (atk == &attacker->skills[4]) {
+              totalBonusPercent += 50.0;
+              printf("\n%s's this coin deals +50%% damage on Critical Hit",
+                     attacker->name);
+            }
+          }
+        }
+
+
+
+
         // --- 3. แปลงเปอร์เซ็นต์รวมเป็นตัวคูณ (เช่น 100% กลายเป็น 2.0) ---
         double finalTotalMultiplier = 1.0 + (totalBonusPercent / 100.0);
         if (finalTotalMultiplier < 0)
@@ -6665,6 +7125,20 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         // ดึงค่า Protection จากสกิลป้องกันมาเก็บไว้ก่อน ถ้าไม่มีสกิลให้เป็น 0
         float extraDefProt =
             (defSkill != NULL) ? defSkill->Protection[0] : 0.0f;
+
+
+
+        // Blade of the House of Spiders Ryōshū Protection
+        if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+          if (defender->Passive > 0)
+            extraDefProt += defender->Passive * 7.5; // String Severance
+          if (defender->skills[14].active & 4)
+            extraDefProt += 20.0; // Outis death buff
+          if (defender->skills[5].active == 1 && (clashCount <= 0 || Unbreakable > 0))
+            extraDefProt += 20.0; // Shin - Dihui Star
+        }
+
+
 
         // --- 4. คำนวณ Protection (ตัวลดดาเมจยังคงให้คูณแยกตามปกติเพื่อให้เห็นผลชัดเจน)
         // ---
@@ -6969,6 +7443,15 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           // ---------------- On Evaded ----------------
 
+          if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+              defender->defenseSkill[1].active < 3) {
+            defender->defenseSkill[1].active++;
+            inflictStatus(defender->Poise, 1, 0, 0, 99, 0, 99);
+            defender->skills[13].active += 1;
+            printf("\t [On Evade] Poise Stack +1 (%d) (3 times per turn)",
+                   defender->Poise[0], defender->defenseSkill[1].active);
+          }
+
           if (isId(defender->ID,
                    "The House of Spiders: The Index Nursefather Yi Sang") ==
                   0 &&
@@ -7244,6 +7727,504 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
         // --------------------------------------------------------------------------------
 
         // ----------------------- Inflict Status -----------------------
+
+
+
+
+        // --------------- Blade of the House of Spiders Ryōshū ---------------
+
+        // Outis death buff: When hit, gain 1 Offense Level Up (2 times per turn)
+        if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            (defender->skills[14].active & 4) && !Evaded &&
+            defender->skills[15].active < 2) {
+          defender->skills[15].active++;
+          defender->OffenseLevelUp[0] += 1;
+          printf("\t [When Hit] Gains 1 Offense Level Up (2 times per turn)");
+        }
+
+        // Afterimage Reverberation: On Crit using Base Attack Skills -> +1 Bladetrail
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            attacker->skills[13].active >= 10 &&
+            (atk == &attacker->skills[0] || atk == &attacker->skills[2] ||
+             atk == &attacker->skills[4] || atk == &attacker->skills[5]) &&
+            IsCritical && !Evaded) {
+          attacker->skills[9].active += 1;
+          if (attacker->skills[9].active > 100)
+            attacker->skills[9].active = 100;
+          int dGain = 0;
+          if (attacker->skills[4].active < 25 && attacker->skills[3].active < 70) {
+            attacker->skills[3].active += 1;
+            attacker->skills[4].active += 1;
+            dGain = 1;
+          }
+          printf("\t [On Crit] Bladetrail [Afterimage] +1 on enemy (%d) and Dihui Star's Blade +%d (%d/70)",
+                 attacker->skills[9].active, dGain, attacker->skills[3].active);
+        }
+
+        // Skill 1-1: Tripleslash [三連]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[0] && !Evaded) {
+          if (i == remainingCoins - 3) {
+            inflictStatus(attacker->Poise, 1, 0, 0, 99, 0, 99);
+            attacker->skills[13].active += 1;
+            printf("\t [On Hit] Poise Stack +1 on self (%d)", attacker->Poise[0]);
+            if (IsCritical) {
+              inflictStatus(defender->Bleed, 0, 2, 0, 99, 0, 99);
+              printf("\t [On Crit] Bleed Count +2 on enemy (%d)", defender->Bleed[1]);
+            }
+          } else if (i == remainingCoins - 2) {
+            inflictStatus(attacker->Poise, 2, 0, 0, 99, 0, 99);
+            attacker->skills[13].active += 2;
+            printf("\t [On Hit] Poise Stack +2 on self (%d)", attacker->Poise[0]);
+            if (IsCritical) {
+              inflictStatus(defender->Burn, 0, 1, 0, 99, 0, 99);
+              printf("\t [On Crit] Burn Count +1 on enemy (%d)", defender->Burn[1]);
+            }
+          } else if (i == remainingCoins - 1) {
+            inflictStatus(attacker->Poise, 2, 0, 0, 99, 0, 99);
+            attacker->skills[13].active += 2;
+            int entAdd = attacker->skills[0].active > 4 ? 4 : attacker->skills[0].active;
+            int btAdd = 2 + entAdd;
+            attacker->skills[9].active += btAdd;
+            if (attacker->skills[9].active > 100)
+              attacker->skills[9].active = 100;
+            int dGain = 25 - attacker->skills[4].active;
+            if (dGain > btAdd)
+              dGain = btAdd;
+            if (attacker->skills[3].active + dGain > 70)
+              dGain = 70 - attacker->skills[3].active;
+            if (dGain < 0)
+              dGain = 0;
+            attacker->skills[3].active += dGain;
+            attacker->skills[4].active += dGain;
+            printf("\t [On Hit] Poise Stack +2 on self (%d)",
+                   attacker->Poise[0]);
+            printf("\t [On Hit] Bladetrail [Afterimage] +(%d - Entanglement on self (%d) (Max 4)) on enemy (%d) and Dihui Star's Blade +%d (%d/70)",
+                   entAdd, attacker->skills[0].active, attacker->skills[9].active,
+                   dGain, attacker->skills[3].active);
+            if (IsCritical) {
+              inflictStatus(defender->Bleed, 2, 0, 0, 99, 0, 99);
+              printf("\t [On Crit] Bleed Stack +2 on enemy (%d)", defender->Bleed[0]);
+              int entDmg = (int)(finalDamage * ((attacker->skills[0].active * 2) / 100.0f));
+              if (entDmg > 0) {
+                applyDamage(attacker, defender, entDmg, 0, NULL);
+                totalDamage += entDmg;
+                printf("\t [On Crit] Deal bonus damage equal to (Entanglement on self (%d) x 2)%% of this Coin's final damage (%d)",
+                       attacker->skills[0].active, entDmg);
+              }
+            }
+          }
+        }
+
+        // Skill 1-2: Slay the Heavens - Tiansha [天殺]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[1] && !Evaded) {
+          attacker->skills[9].active += 20;
+          if (attacker->skills[9].active > 100)
+            attacker->skills[9].active = 100;
+          int dGain = 25 - attacker->skills[4].active;
+          if (dGain > 20)
+            dGain = 20;
+          if (attacker->skills[3].active + dGain > 70)
+            dGain = 70 - attacker->skills[3].active;
+          if (dGain < 0)
+            dGain = 0;
+          attacker->skills[3].active += dGain;
+          attacker->skills[4].active += dGain;
+          printf("\t [On Hit] Bladetrail [Afterimage] +20 on enemy (%d) and Dihui Star's Blade +%d (%d/70)",
+                 attacker->skills[9].active, dGain, attacker->skills[3].active);
+
+          if (attacker->skills[10].BasePower == 1 &&
+              attacker->skills[10].name != NULL &&
+              isId(defender->ID, attacker->skills[10].name) == 0) {
+            int fixedAllyDmg = (int)(defender->MAX_HP * 1.2f);
+            applyDamage(attacker, defender, fixedAllyDmg, 1, NULL);
+            totalDamage += fixedAllyDmg;
+            printf("\t [On Hit] Deal 120%% HP fixed damage (%d)",
+                   fixedAllyDmg);
+          }
+          if (defender->HP <= 0) {
+            updateSanity(attacker, 20);
+            printf("\t [On Target Kill] Heal 20 Sanity on self (%d)", attacker->Sanity);
+          } else {
+            printf("\n%s: \"... Stubborn one, this thread.\"\n",
+                  attacker->name);
+          }
+        }
+
+        // Skill 2-1: Tripleslash - Echoshear [三連 - 殘]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[2] && !Evaded) {
+          if (i == remainingCoins - 3) {
+            inflictStatus(attacker->Poise, 2, 0, 0, 99, 0, 99);
+            attacker->skills[13].active += 2;
+            printf("\t [On Hit] Poise Stack +2 on self (%d)", attacker->Poise[0]);
+            if (IsCritical) {
+              inflictStatus(defender->Bleed, 1, 0, 0, 99, 0, 99);
+              printf("\t [On Crit] Bleed Stack +1 on enemy (%d)", defender->Bleed[0]);
+            }
+          } else if (i == remainingCoins - 2) {
+            inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Burn Stack +2 on enemy (%d)", defender->Burn[0]);
+            if (IsCritical) {
+              inflictStatus(defender->Bleed, 1, 0, 0, 99, 0, 99);
+              printf("\t [On Crit] Bleed Stack +1 on enemy (%d)", defender->Bleed[0]);
+            }
+          } else if (i == remainingCoins - 1) {
+            inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Burn Stack +2 on enemy (%d)", defender->Burn[0]);
+            if (IsCritical) {
+              inflictStatus(defender->Bleed, 2, 0, 0, 99, 0, 99);
+              printf("\t [On Crit] Bleed Stack +2 on enemy (%d)", defender->Bleed[0]);
+              int entDmg = (int)(finalDamage * ((attacker->skills[0].active * 3) / 100.0f));
+              if (entDmg > 0) {
+                applyDamage(attacker, defender, entDmg, 0, NULL);
+                totalDamage += entDmg;
+                printf("\t [On Crit] Deal bonus damage equal to (%d%%; Entanglement on self (%d) x 3)%% of this Coin's final damage (%d)",
+                       (int)((attacker->skills[0].active * 3)), attacker->skills[0].active, entDmg);
+              }
+            }
+          }
+        }
+
+        // Skill 2-2: Inevitable Termination [必然殺]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[3] && !Evaded) {
+          int entAdd = attacker->skills[0].active > 4 ? 4 : attacker->skills[0].active;
+          int btAdd = 2 + entAdd;
+          attacker->skills[9].active += btAdd;
+          if (attacker->skills[9].active > 100)
+            attacker->skills[9].active = 100;
+          int dGain = 25 - attacker->skills[4].active;
+          if (dGain > btAdd)
+            dGain = btAdd;
+          if (attacker->skills[3].active + dGain > 70)
+            dGain = 70 - attacker->skills[3].active;
+          if (dGain < 0)
+            dGain = 0;
+          attacker->skills[3].active += dGain;
+          attacker->skills[4].active += dGain;
+                      printf("\t [On Hit] Bladetrail [Afterimage] +(2 + (%d - Entanglement on self (%d) (Max 4))) on enemy (%d) and Dihui Star's Blade +%d (%d/70)",
+                   entAdd, attacker->skills[0].active, attacker->skills[9].active,
+                   dGain, attacker->skills[3].active);
+
+          if (defender->Burn[0] > 0 || defender->Burn[1] > 0) {
+            int bDmg = defender->Burn[0] > 0 ? defender->Burn[0] : 1;
+            defender->Burn[1]--;
+            if (defender->Burn[1] <= 0)
+              defender->Burn[1] = 0;
+            int dealt = applyDamage(attacker, defender, bDmg, 0, "Burn");
+            totalDamage += dealt;
+            printf("\t [On Hit] Activate Burn on target (Damage %d Stack %d). Target loses 1 Burn Count (%d)",
+                   dealt, defender->Burn[0], defender->Burn[1]);
+            if (defender->Burn[1] <= 0)
+              defender->Burn[0] = 0;
+          }
+          if (IsCritical) {
+            defender->ProtectionDown[0] += 10;
+            printf("\t [On Crit] Inflict 10%% Taking Damage Up on enemy");
+          }
+        }
+
+        // Skill 3-1: Rend Space [空間斬]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[4] && !Evaded) {
+          inflictStatus(defender->Bleed, 3, 0, 0, 99, 0, 99);
+          inflictStatus(defender->Burn, 3, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Bleed Stack +3 (%d) and Burn Stack +3 (%d) on enemy",
+                 defender->Bleed[0], defender->Burn[0]);
+
+          if (defender->Burn[0] > 0 || defender->Burn[1] > 0) {
+            int bDmg = defender->Burn[0] > 0 ? defender->Burn[0] : 1;
+            defender->Burn[1]--;
+            if (defender->Burn[1] <= 0)
+              defender->Burn[1] = 0;
+            int dealt = applyDamage(attacker, defender, bDmg, 0, "Burn");
+            totalDamage += dealt;
+            printf("\t [On Hit] Activate Burn on target (Damage %d Stack %d). Target loses 1 Burn Count (%d)",
+                   dealt, defender->Burn[0], defender->Burn[1]);
+            if (defender->Burn[1] <= 0)
+              defender->Burn[0] = 0;
+          }
+          if (defender->Bleed[0] > 0 || defender->Bleed[1] > 0) {
+            int blDmg = defender->Bleed[0] > 0 ? defender->Bleed[0] : 1;
+            defender->Bleed[1]--;
+            if (defender->Bleed[1] <= 0)
+              defender->Bleed[1] = 0;
+            int dealt = applyDamage(attacker, defender, blDmg, 0, "Bleed");
+            totalDamage += dealt;
+            printf("\t [On Hit] Activate Bleed on target (Damage %d Stack %d). Target loses 1 Bleed Count (%d)",
+                   dealt, defender->Bleed[0], defender->Bleed[1]);
+            if (defender->Bleed[1] <= 0)
+              defender->Bleed[0] = 0;
+          }
+          if (IsCritical) {
+            int entDmg = (int)(finalDamage * ((attacker->skills[0].active * 4) / 100.0f));
+            if (entDmg > 0) {
+              applyDamage(attacker, defender, entDmg, 0, NULL);
+              totalDamage += entDmg;
+              printf("\t [On Crit] Deal bonus damage equal to (%d%%; Entanglement on self (%d) x 4)%% of this Coin's final damage (%d)",
+                     (int)((attacker->skills[0].active * 4)), attacker->skills[0].active, entDmg);
+            }
+          }
+        }
+
+        // Skill 3-2: Rend Space - Echoshear [空間斬 - 殘]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[5] && !Evaded) {
+          if (i < remainingCoins - 1) {
+            inflictStatus(attacker->Poise, 0, 1, 0, 99, 0, 99);
+            inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+            inflictStatus(defender->Bleed, 1, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Poise Count +1 on self (%d), Burn Stack +1 (%d) and Bleed Stack +1 (%d) on enemy",
+                   attacker->Poise[1], defender->Burn[0], defender->Bleed[0]);
+          } else if (i == remainingCoins - 1) {
+            int consumedBT = attacker->skills[9].active;
+            if (consumedBT > 0) {
+              attacker->skills[9].active = 0;
+              int bonusBT = (int)(finalDamage * (consumedBT / 10.0f) / 100.0f);
+              if (bonusBT > 0) {
+                applyDamage(attacker, defender, bonusBT, 0, NULL);
+                totalDamage += bonusBT;
+              }
+              printf("\t [On Hit] Consume all Bladetrail [Afterimage] (%d) on target and deal bonus damage equal to (%d%%; Bladetrail [Afterimage] consumed / 10)%% of this Coin's final damage (%d)",
+                     consumedBT, (int)((consumedBT / 10.0f)), bonusBT);
+            }
+            if (IsCritical) {
+              int entDmg = (int)(finalDamage * ((attacker->skills[0].active * 4) / 100.0f));
+              if (entDmg > 0) {
+                applyDamage(attacker, defender, entDmg, 0, NULL);
+                totalDamage += entDmg;
+                printf("\t [On Crit] Deal bonus damage equal to (%d%%; Entanglement on self (%d) x 4)%% of this Coin's final damage (%d)",
+                       (int)((attacker->skills[0].active * 4)), attacker->skills[0].active, entDmg);
+              }
+              if (defender->Burn[0] > 0 || defender->Burn[1] > 0) {
+                int bDmg = defender->Burn[0] > 0 ? defender->Burn[0] : 1;
+                defender->Burn[1]--;
+                if (defender->Burn[1] <= 0)
+                  defender->Burn[1] = 0;
+                int dealt = applyDamage(attacker, defender, bDmg, 0, "Burn");
+                totalDamage += dealt;
+                printf("\t [On Crit] Activate Burn on target (Damage %d Stack %d). Target loses 1 Burn Count (%d)",
+                       dealt, defender->Burn[0], defender->Burn[1]);
+                if (defender->Burn[1] <= 0)
+                  defender->Burn[0] = 0;
+              }
+              if (defender->Bleed[0] > 0 || defender->Bleed[1] > 0) {
+                int blDmg = defender->Bleed[0] > 0 ? defender->Bleed[0] : 1;
+                defender->Bleed[1]--;
+                if (defender->Bleed[1] <= 0)
+                  defender->Bleed[1] = 0;
+                int dealt = applyDamage(attacker, defender, blDmg, 0, "Bleed");
+                totalDamage += dealt;
+                printf("\t [On Crit] Activate Bleed on target (Damage %d Stack %d). Target loses 1 Bleed Count (%d)",
+                       dealt, defender->Bleed[0], defender->Bleed[1]);
+                if (defender->Bleed[1] <= 0)
+                  defender->Bleed[0] = 0;
+              }
+            }
+          }
+        }
+
+        // Skill 3-3: Rend Space - String Connection [空間斬 - 緣]
+        if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            atk == &attacker->skills[6] && !Evaded) {
+          if (i == remainingCoins - 2) {
+            inflictStatus(defender->Burn, 5, 0, 0, 99, 0, 99);
+            inflictStatus(defender->Bleed, 2, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Burn Stack +5 (%d) and Bleed Stack +2 (%d) on enemy",
+                   defender->Burn[0], defender->Bleed[0]);
+          } else if (i == remainingCoins - 1 &&
+                     (defender->Burn[0] > 0 || defender->Burn[1] > 0)) {
+            int bDmg = defender->Burn[0] > 0 ? defender->Burn[0] : 1;
+            defender->Burn[1]--;
+            if (defender->Burn[1] <= 0)
+              defender->Burn[1] = 0;
+            int dealt = applyDamage(attacker, defender, bDmg, 0, "Burn");
+            totalDamage += dealt;
+            printf("\t [On Hit] Activate Burn on target (Damage %d Stack %d). Target loses 1 Burn Count (%d)",
+                   dealt, defender->Burn[0], defender->Burn[1]);
+            if (defender->Burn[1] <= 0)
+              defender->Burn[0] = 0;
+          }
+        }
+
+
+
+        // ----------------------------------------------------------------------------
+
+
+        // --------------- The One Who Shall Grip Sinclair ---------------
+
+        // Broken Sign On Hit: target has Burn -> inflict +1 Bleed Stack per Broken Sign (Max 5)
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            attacker->skills[2].active > 2 &&
+            (defender->Burn[0] > 0 || defender->Burn[1] > 0) && !Evaded) {
+          int bleedInflict = attacker->skills[2].active/2;
+          if (bleedInflict > 5)
+            bleedInflict = 5;
+          inflictStatus(defender->Bleed, bleedInflict, 0, 0, 99, 0, 99);
+          printf("\t [On Hit] Broken Sign, inflicts Bleed Stack +%d on enemy (%d)",
+                 bleedInflict, defender->Bleed[0]);
+        }
+
+        // Skill 1: Coerced Judgement (2 Coins)
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            atk == &attacker->skills[0] && !Evaded) {
+          if (i == remainingCoins - 1) {
+            if (!IsHeadHit) {
+              attacker->skills[0].active += 1; // Fanatic next turn
+              printf("\t [Tails Hit] Fanatic +1 on self next turn");
+            }
+            inflictStatus(defender->Burn, 3, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Burn Stack +3 on enemy (%d)",
+                   defender->Burn[0]);
+          } else {
+            if (!IsHeadHit) {
+              attacker->skills[1].active += 1; // Nail
+              printf("\t [Tails Hit] Nail +1 on enemy (%d)",
+                   attacker->skills[1].active);
+            }
+          inflictStatus(defender->Bleed, 0, 2, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Count +2 on enemy (%d)",
+                   defender->Bleed[1]);
+        }
+        }
+
+        // Skill 2: Amoral Enactment (4 Coins)
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            atk == &attacker->skills[1] && !Evaded) {
+          if (i == remainingCoins - 3 || i == remainingCoins - 2) {
+            if (!IsHeadHit) {
+              inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+              printf("\t [Tails Hit] Burn Stack +2 on enemy (%d)",
+                     defender->Burn[0]);
+            }
+            inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Burn Stack +1 on enemy (%d)",
+                   defender->Burn[0]);
+          } 
+          
+          if (i == remainingCoins - 4 || i == remainingCoins - 3 || i == remainingCoins - 2) {
+            if (!IsHeadHit) {
+              attacker->skills[1].active += 1; // Nail
+              printf("\t [Tails Hit] Nail +1 on enemy (%d)",
+                   attacker->skills[1].active);
+            }
+          }
+
+          if (i == remainingCoins - 1) {
+            if (!IsHeadHit) {
+              inflictStatus(defender->Burn, 0, 1, 0, 99, 0, 99);
+              printf("\t [Tails Hit] Burn Count +1 on enemy (%d)",
+                     defender->Burn[1]);
+                     if (attacker->skills[2].active >= 3) {
+              attacker->skills[0].active += 2; // Fanatic next turn
+              inflictStatus(defender->Burn, 0, 1, 0, 99, 0, 99);
+              printf("\t [Tails Hit] At 3+ Broken Sign, Fanatic +2 on self next turn and Burn Count +1 on enemy (%d)",
+                     defender->Burn[1]);
+                     }
+            }
+            inflictStatus(defender->Bleed, 2, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Bleed Stack +2 on enemy (%d)",
+                   defender->Bleed[0]);
+          }
+        }
+
+        // Skill 3-1: Self-destructive Purge
+        if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            (atk == &attacker->skills[2]) &&
+            !Evaded) {
+
+            if (!IsHeadHit) {
+              attacker->skills[1].active += 1; // Nail
+              printf("\t [Tails Hit] Nail +1 on enemy (%d)",
+                   attacker->skills[1].active);
+            }
+
+              if (i == remainingCoins - 3) {
+            if (!IsHeadHit) {
+                     if (attacker->skills[2].active >= 5) {
+              attacker->skills[2].DamageUp[0] += 50; // next 2 Coins damage +50%
+              printf("\t [Tails Hit] At 5+ Broken Sign, next 2 Coins damage +50%%");
+                     }
+                       inflictStatus(defender->Burn, 0, 2, 0, 99, 0, 99);
+              printf("\t [On Hit] Burn Count +2 on enemy (%d)",
+                     defender->Burn[1]);
+            }
+          }
+
+          if (i == remainingCoins - 2) {
+            int staggerGain = (int)(finalDamage * 0.5f);
+            if (staggerGain > 0) {
+              printf("\t [On Hit] Raise Stagger Threshold by 50%% of damage dealt (%d)",
+                     staggerGain);
+              MoveStagger(attacker, defender, (200),
+                          staggerGain, 1);
+            }
+          }
+
+          if (i == remainingCoins - 1) {
+            if (defender->Bleed[0] >= 5) {
+              inflictStatus(defender->Burn, 7, 0, 0, 99, 0, 99);
+              printf("\t [On Hit] Target has 5+ Bleed, Burn Stack +7 on enemy (%d)",
+                     defender->Burn[0]);
+            }
+          }
+        }
+
+        // Skill 3-2: Total Annihilation Purge
+               if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+            (atk == &attacker->skills[3]) &&
+            !Evaded) {
+
+                          if (!IsHeadHit) {
+              attacker->skills[1].active += 1; // Nail
+              printf("\t [Tails Hit] Nail +1 on enemy (%d)",
+                   attacker->skills[1].active);
+            }
+
+          if (i == remainingCoins - 5) {
+            int staggerGain = (int)(finalDamage);
+            if (staggerGain > 0) {
+              printf("\t [On Hit] Raise Stagger Threshold by 100%% of damage dealt (%d)",
+                     staggerGain);
+              MoveStagger(attacker, defender, (200),
+                          staggerGain, 1);
+            }
+          }
+
+                        if (i == remainingCoins - 4) {
+            if (!IsHeadHit) {
+              attacker->skills[3].DamageUp[0] += 50; // next 3 Coins damage +50%
+              printf("\t [Tails Hit] Next 3 Coins damage +50%%");
+                       inflictStatus(defender->Burn, 0, 2, 0, 99, 0, 99);
+              printf("\t [On Hit] Burn Count +2 on enemy (%d)",
+                     defender->Burn[1]);
+            }
+          }
+
+          if (i == remainingCoins - 3 || i == remainingCoins - 2) {
+            if (!IsHeadHit) {
+              inflictStatus(defender->Burn, 2, 0, 0, 99, 0, 99);
+              printf("\t [Tails Hit] Burn Stack +2 on enemy (%d)",
+                     defender->Burn[0]);
+            }
+            inflictStatus(defender->Burn, 1, 0, 0, 99, 0, 99);
+            printf("\t [On Hit] Burn Stack +1 on enemy (%d)",
+                   defender->Burn[0]);
+          } 
+
+          if (i == remainingCoins - 1) {
+            if (defender->Burn[0] >= 15) {
+              inflictStatus(defender->Burn, 0, 3, 0, 99, 0, 99);
+              printf("\t [On Hit] Target has 15+ Burn, Burn Count +3 on enemy (%d)",
+                     defender->Burn[1]);
+            }
+          }
+        }
+
+        // ------------------------------------------------------------
         
 
         // --------------- The Red Gaze Vergilius ---------------
@@ -7631,8 +8612,10 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             defender->skills[12].active >= 3) {
 
           int Gain = 2;
-          if (defender->skills[7].active)
+          if (defender->skills[7].active && !defender->defenseSkill[7].active) {
             Gain++;
+            defender->defenseSkill[7].active = 1;
+          }
           defender->skills[10].active++;
           defender->skills[4].active += Gain;
           if (defender->skills[4].active > 15)
@@ -10138,10 +11121,10 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           if (i == remainingCoins - 1) {
             attacker->DefenseLevelUp[1] += 2;
-            printf("\t [On Hit] Gain Defense Level Up 2 next turn");
+            printf("\t [On Hit] Gain 2 Defense Level Up next turn");
             defender->DefenseLevelDown[1] += 2;
             printf(
-                "\t [On Hit] Inflict Defense Level Down 2 on enemy next turn");
+                "\t [On Hit] Inflict 2 Defense Level Down on enemy next turn");
           }
         }
 
@@ -10168,7 +11151,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           if (i == remainingCoins - 1) {
             inflictStatus(attacker->Charge, 0, 4, 0, 99, 0, 20);
-            printf("\t [On Hit] Corpus Ingredient Count +4 (%d)",
+            printf("\t [On Hit] Corpus Ingredient Count +4 on self (%d)",
                    attacker->Charge[1]);
           }
         }
@@ -13453,6 +14436,78 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
     //---------------- After Attack Buff ----------------------------
 
+    // Blade of the House of Spiders Ryōshū - After Attack
+    if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+
+      if (atk == &attacker->skills[4] && !Evaded) { // Rend Space [Attack End]
+        int btAdd = attacker->skills[0].active + 10;
+        attacker->skills[9].active += btAdd;
+        if (attacker->skills[9].active > 100)
+          attacker->skills[9].active = 100;
+        int dGain = 25 - attacker->skills[4].active;
+        if (dGain > btAdd)
+          dGain = btAdd;
+        if (attacker->skills[3].active + dGain > 70)
+          dGain = 70 - attacker->skills[3].active;
+        if (dGain < 0)
+          dGain = 0;
+        attacker->skills[3].active += dGain;
+        attacker->skills[4].active += dGain;
+        printf("\n%s inflicts %d (Entanglement on self (%d) + 10) Bladetrail [Afterimage] on enemy (%d) and gains +%d Dihui Star's Blade (%d/70)\n",
+               attacker->name, btAdd, attacker->skills[0].active,
+               attacker->skills[9].active, dGain, attacker->skills[3].active);
+      }
+
+      if (atk == &attacker->skills[3]) { // Inevitable Termination
+        attacker->skills[8].active = 0;
+        printf("\n%s's 'Phantom Trace' expires\n", defender->name);
+      }
+      if (atk == &attacker->skills[6] && attacker->skills[17].active == 0) { // String Connection
+        attacker->skills[17].active = 1;
+        attacker->Stagger = 0;
+        attacker->Tremor[4] = 0;
+        printf("\n%s removes first Stagger Threshold\n", attacker->name);
+      }
+      if (atk == &attacker->skills[5]) { // Rend Space - Echoshear
+        if (attacker->skills[18].active < 2) {
+          attacker->skills[18].active++;
+          if (attacker->skills[1].active < 5)
+            attacker->skills[1].active++;
+          if (attacker->skills[2].active < 9)
+            attacker->skills[2].active++;
+          attacker->skills[0].active = attacker->skills[1].active;
+          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to %d\n",
+                 attacker->name, attacker->skills[1].active,
+                 attacker->skills[2].active, attacker->skills[0].active);
+        }
+        attacker->skills[3].active -= 50;
+        if (attacker->skills[3].active < 0)
+          attacker->skills[3].active = 0;
+        printf("\n%s consumes 50 Dihui Star's Blade (%d/70 left)\n",
+               attacker->name, attacker->skills[3].active);
+      }
+    }
+
+    // The One Who Shall Grip Sinclair - Skill 3-1 / 3-2 [On Kill]
+    if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+        (atk == &attacker->skills[2] || atk == &attacker->skills[3]) &&
+        defender->HP <= 0) {
+      attacker->AttackSkillPowerUp[1] += 1;
+      printf("\n%s defeated target, gains 1 Attack Skill Power Up next turn\n",
+             attacker->name);
+      sleep(1);
+    }
+
+    // The One Who Shall Grip Sinclair - Skill 3-2 Consumed
+    if (isId(attacker->ID, "The One Who Shall Grip Sinclair") == 0 &&
+        (atk == &attacker->skills[3])) {
+      attacker->MinusCoinPowerDrop[1] += 5;
+      attacker->skills[2].active = 0;
+      printf("\n%s consumed all 'Broken Sign' and gains 5 Minus Coin Power Drop next turn\n",
+             attacker->name);
+      sleep(1);
+    }
+
     // The House of Spiders: The Middle Nursefather Outis - lose sanity on use
     if (isId(attacker->ID,
              "The House of Spiders: The Middle Nursefather Outis") == 0 &&
@@ -13664,7 +14719,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
     if (isId(defender->ID,
              "The House of Spiders: The Thumb Nursefather Rodion") == 0 &&
-        defender->skills[4].active > 0 && defSkill->Unbreakable <= 0) {
+        defender->skills[4].active > 0 && (defSkill->Unbreakable + defSkill->UnbreakableUp[0]) <= 0) {
 
       attacker->defenseSkill[5].active = 0; // Reset Spend Count
 
@@ -13724,8 +14779,9 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             attacker->skills[2].active < 3 && !Evaded) {
           attacker->skills[2].active++;
 
-          if (attacker->Sanity >= 45) {
+          if (attacker->Sanity >= 45 && attacker->defenseSkill[2].active == 0) {
             attacker->DamageUp[1] += 10;
+            attacker->defenseSkill[2].active++;
             printf("\n%s gains +10%% Damage Up next turn\n", attacker->name);
           } else {
             updateSanity(attacker, 4);
@@ -14007,7 +15063,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     if (isId(attacker->ID,
              "The House of Spiders: The Index Nursefather Yi Sang") == 0) {
 
-      int uncrackedUnbreakable = atk->Unbreakable - initialCrackedCount;
+      int uncrackedUnbreakable = atkEffUnbreak - initialCrackedCount;
       if (uncrackedUnbreakable < 0)
         uncrackedUnbreakable = 0;
 
@@ -15570,6 +16626,268 @@ SkillStats *getEffectiveSkill(Character *c, Character *c2,
 
 
 
+
+
+
+
+
+    // ---------------- Blade of the House of Spiders Ryōshū ----------------
+  if (isId(c->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+
+    if (c->skills[16].active > 0 && chosenSkill->skillType == 0) {
+      *tempOffense -= c->skills[16].active;
+      chosenSkill->BasePowerBoost[0] += c->skills[16].active;
+    }
+
+      if (c->skills[14].active & 8) {
+        chosenSkill->ClashPower[0] += 1; // Hong Lu death buff
+        chosenSkill->DamageUp[0] += 10;
+        printf(
+          "\n%s has Somatic Frisson-inspiring Melody gains following effect:"
+          "\n - Min & Max Speed +1 "
+          "\n - Base Attack Skills gain Clash Power +1 and deal +10%% damage\n",
+          c->name);
+      }
+      if (c->skills[5].active == 1 && (chosenSkill->skillType == 0 || targetSkill->skillType == 0)) { // Shin - Dihui Star
+        inflictStatus(c->Poise, 2, 1, 0, 99, 0, 99);
+        c->skills[13].active += 2;
+        printf("\n%s has 'Shin (心) - Dihui Star [地慧星]', gains +2 Poise Stack (%d) and +1 Poise Count (%d)\n",
+               c->name, c->Poise[0], c->Poise[1]);
+        sleep(1);
+      }
+      if (c->skills[8].active > 0 || c->skills[12].active == 1) { // Phantom Trace
+        c->skills[12].active = 0;
+        chosenSkill->UnbreakableUp[0] = chosenSkill->Coins;
+        chosenSkill->FinalPowerBoost[0] += 1;
+        printf("\n%s targets enemy with 'Phantom Trace': converts all Coins to Unbreakable Coins and gains Final Power +1\n",
+               c->name);
+        if (c->skills[11].active == 0) {
+          c->skills[11].active = 1;
+          if (c->skills[0].active < c->skills[2].active)
+            c->skills[0].active++;
+          printf("\n%s gains +1 Entanglement (%d/%d)\n", c->name,
+                 c->skills[0].active, c->skills[2].active);
+        }
+        sleep(1);
+      }
+
+       // Skill 1-1: Tripleslash & Skill 2-1: Tripleslash - Echoshear
+    if (chosenSkill == &c->skills[0] || chosenSkill == &c->skills[2]) {
+      if (c->Poise[0] >= 6) {
+        chosenSkill->CoinPowerBoost[0] += 1;
+        printf("\n%s is at 6+ Poise Stack on self (%d), Coin Power +1\n",
+               c->name, c->Poise[0]);
+      }
+      int fpBoost = (c2->Burn[0] + c2->Bleed[0]) / 6;
+      if (fpBoost > 2)
+        fpBoost = 2;
+      if (fpBoost > 0) {
+        chosenSkill->FinalPowerBoost[0] += fpBoost;
+        printf("\n%s gains +1 Final Power for every 6 (Burn Stack (%d) + Bleed Stack (%d)) on target (%d - Max 2)\n",
+               c->name, c2->Burn[0], c2->Bleed[0], fpBoost);
+      }
+      inflictStatus(c->Poise, 0, 3, 0, 99, 0, 99);
+      printf("\n%s gains +3 Poise Count (%d)\n", c->name, c->Poise[1]);
+      sleep(1);
+    }
+
+    // Skill 2-2: Inevitable Termination
+    if (chosenSkill == &c->skills[3]) {
+      inflictStatus(c->Poise, 0, 1, 0, 99, 0, 99);
+       printf("\n%s gains +1 Poise Count (%d)\n", c->name, c->Poise[1]);
+      sleep(1);
+    }
+
+    // Skill 3-1: Rend Space
+    if (chosenSkill == &c->skills[4]) {
+      int fpBoost = c->Poise[0] / 4;
+      if (fpBoost > 5)
+        fpBoost = 5;
+      if (fpBoost > 0) {
+        chosenSkill->FinalPowerBoost[0] += fpBoost;
+        printf("\n%s gains +1 Final Power for every 4 Poise Stack (%d) on self (%d - Max 5)\n",
+               c->name, c->Poise[0], fpBoost);
+      }
+
+      int bpBoost = (c2->Burn[0] + c2->Bleed[0]) / 6;
+      if (bpBoost > 5)
+        bpBoost = 5;
+      if (bpBoost > 0) {
+        chosenSkill->BasePowerBoost[0] += bpBoost;
+        printf("\n%s gains +1 Base Power for every 6 (Burn Stack (%d) + Bleed Stack (%d)) on target (%d - Max 5)\n",
+               c->name, c2->Burn[0], c2->Bleed[0], bpBoost);
+      }
+
+      int entDmg = c->skills[0].active * 5;
+      if (entDmg > 0) {
+        chosenSkill->DamageUp[0] += entDmg;
+        printf("\n%s deals +5%% damage (%d%%) for every Entanglement on self (%d)\n",
+               c->name, entDmg, c->skills[0].active);
+      }
+
+      int excessWeight = c->skills[0].active / 2;
+      if (excessWeight > 2)
+        excessWeight = 2;
+      if (excessWeight > 0) {
+        chosenSkill->DamageUp[0] += excessWeight * 30;
+        printf("\n%s deals +30%% damage (%d%% - Max 60%%) for every 2 Entanglement (%d)\n",
+               c->name, excessWeight * 30, c->skills[0].active);
+      }
+
+      inflictStatus(c->Poise, 5, 0, 0, 99, 0, 99);
+      c->skills[13].active += 5;
+      printf("\n%s gains +5 Poise Stack (%d)\n", c->name, c->Poise[0]);
+      sleep(1);
+    }
+
+    // Skill 3-2: Rend Space - Echoshear
+    if (chosenSkill == &c->skills[5]) {
+      chosenSkill->BasePowerBoost[0] -= c->Passive;
+      if (chosenSkill->Coins == chosenSkill->Unbreakable) {
+        chosenSkill->Unbreakable = 2 + c->Passive;
+      }
+      chosenSkill->Coins = 2 + c->Passive;
+      chosenSkill->DamageUp[0] += 100; // Atk Weight 3 vs 1 target = 2 excess -> +100%
+      printf("\n%s's 'Rend Space - Echoshear [空間斬 - 殘]': loses 1 Base Power and gains 1 extra Coin 1 before using Coin 2 for every String Severance [絕緣] on self (%d; Base Power -%d, Coins %d), deals +100%% damage, and Final Coin gains +1 Coin Power (%d) for every Entanglement on self\n",
+             c->name, c->Passive, c->Passive, chosenSkill->Coins, c->skills[0].active);
+      sleep(1);
+    }
+  }
+
+  // ------------------------------------------------------------
+
+    // -------------------- The One Who Shall Grip Sinclair --------------------
+
+        // The One Who Shall Grip Sinclair - Skill 1
+      if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0 && chosenSkill == &c->skills[0]) {
+
+        int Buff = c2->Burn[0] + c2->Bleed[0];
+        int FinalPowerbuff = Buff / 3;
+        int Max = 4;
+
+        if (FinalPowerbuff > Max)
+          FinalPowerbuff = Max;
+
+        if (FinalPowerbuff > 0) {
+
+          chosenSkill->FinalPowerBoost[0] += FinalPowerbuff;
+
+          printf("\n%s gains +1 Final Power for every 3 (Burn Stack (%d) + Bleed Stack (%d)) on target (%d - Max %d)\n",
+            c->name, c2->Burn[0], c2->Bleed[0], FinalPowerbuff, Max);
+
+          sleep(1);
+      }
+      }
+
+              // The One Who Shall Grip Sinclair - Skill 2
+      if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0 && chosenSkill == &c->skills[1]) {
+
+        int Buff = c2->Burn[0] + c2->Bleed[0];
+        int FinalPowerbuff = Buff / 5;
+        int Max = 4;
+
+        if (FinalPowerbuff > Max)
+          FinalPowerbuff = Max;
+
+        if (FinalPowerbuff > 0) {
+
+          chosenSkill->FinalPowerBoost[0] += FinalPowerbuff;
+
+          printf("\n%s gains +1 Final Power for every 5 (Burn Stack (%d) + Bleed Stack (%d)) on target (%d - Max %d)\n",
+            c->name, c2->Burn[0], c2->Bleed[0], FinalPowerbuff, Max);
+
+          sleep(1);
+      }
+      }
+
+         // The One Who Shall Grip Sinclair - Skill 3
+      if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0 && chosenSkill == &c->skills[2]) {
+
+        int Buff = c2->Burn[0] + c2->Bleed[0];
+        int FinalPowerbuff = Buff / 8;
+        int Max = 4;
+
+        if (FinalPowerbuff > Max)
+          FinalPowerbuff = Max;
+
+        if (FinalPowerbuff > 0) {
+
+          chosenSkill->BasePowerBoost[0] += FinalPowerbuff;
+
+          printf("\n%s gains +1 Base Power for every 8 (Burn Stack (%d) + Bleed Stack (%d)) on target (%d - Max %d)\n",
+            c->name, c2->Burn[0], c2->Bleed[0], FinalPowerbuff, Max);
+
+          sleep(1);
+      }
+      }
+
+              // The One Who Shall Grip Sinclair - Skill 4
+      if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0 && chosenSkill == &c->skills[3]) {
+
+        int Buff = c2->Burn[0] + c2->Bleed[0];
+        int FinalPowerbuff = 3 * (Buff / 3);
+        int Max = 50;
+
+        if (FinalPowerbuff > Max)
+          FinalPowerbuff = Max;
+
+        if (FinalPowerbuff > 0) {
+
+          chosenSkill->DamageUp[0] += FinalPowerbuff;
+
+          printf("\n%s gains +3%% Damage for every 3 (Burn Stack (%d) + Bleed Stack (%d)) on target (%d%% - Max %d%%)\n",
+            c->name, c2->Burn[0], c2->Bleed[0], FinalPowerbuff, Max);
+
+          sleep(1);
+      }
+      }
+
+      if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0) {
+    // 1. The Sign: When using Skill 3 -> gain 1 Broken Sign (Max 10)
+    if (chosenSkill == &c->skills[2] || chosenSkill == &c->skills[3]) {
+      if (c->skills[2].active < 10) {
+        c->skills[2].active += 2;
+         if (c->skills[2].active > 10) c->skills[2].active = 10;
+        printf("\n%s gains 2 Broken Sign (%d/10)\n",
+               c->name, c->skills[2].active);
+        sleep(1);
+      }
+    }
+
+    // 2. [On Use] ของ Skill 1 / 2 / 3-1 / 3-2
+    if (chosenSkill == &c->skills[0]) {
+      c->skills[0].active += 1;
+      printf("\n%s gains 1 Fanatic next turn\n", c->name);
+      sleep(1);
+    } else if (chosenSkill == &c->skills[1]) {
+      if (c->Passive > 0) {
+        chosenSkill->DamageUp[0] += 10;
+        printf("\n%s has Fanatic, deals +10%% damage\n", c->name);
+      }
+      sleep(1);
+    } else if (chosenSkill == &c->skills[2] || chosenSkill == &c->skills[3]) {
+      if (c->Passive > 0) {
+        chosenSkill->DamageUp[0] += 15;
+        printf("\n%s has Fanatic, deals +15%% damage\n", c->name);
+        sleep(1);
+      }
+        c->Passive += 2;
+      printf("\n%s gains 2 Fanatic (%d)\n", c->name, c->Passive);
+      sleep(1);
+    }
+
+    // 3. อัปเดตบัฟ Broken Sign แบบ Real-time ทันที
+    syncBrokenSignBuffs(c, chosenSkill, NULL);
+
+    // 4. Fanatic: Final Power +(Stack) against enemy with Nail
+    if (c->Passive > 0 && c->skills[1].active > 0) {
+      chosenSkill->FinalPowerBoost[0] += c->Passive;
+      printf("\n%s gains +%d Final Power from Fanatic\n", c->name, c->Passive);
+      sleep(1);
+    }
+  }
+
+  // ------------------------------------------------------------------------
 
   // ---------------- The Red Gaze Vergilius ----------------
   if (isId(c->ID, "The Red Gaze Vergilius") == 0) {
@@ -22377,8 +23695,8 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
       s1 == &p1->skills[6] && loserCoins <= 0) {
 
     if (p1->defenseSkill[10].active > 0) {
-      int consume = (p1->defenseSkill[10].active >= 50)
-                        ? 50
+      int consume = (p1->defenseSkill[10].active >= 40)
+                        ? 40
                         : p1->defenseSkill[10].active;
       p1->defenseSkill[10].active -= consume; // Bloodfeast
       p1->defenseSkill[11].active += consume; // Bloodfeast consumed
@@ -22394,6 +23712,7 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
         p1->defenseSkill[11].active = 999;
 
       int gain = 25 * (consume / 10);
+      if (gain > 100) gain = 100;
       int Hardblood = consume / 10;
 
       s1->DamageUp[0] += gain;
@@ -22502,7 +23821,7 @@ void applyClashRoundResult(Character *p1, SkillStats *s1, Character *p2,
   if (isId(p1->ID, "Lei heng") == 0 && (s1 == &p1->skills[2]) &&
       loserCoins <= 0) {
 
-    printf("\n%s: Aw heck, don't tell me ny'all are tuckered out already!\n",
+    printf("\n%s: \"Aw heck, don't tell me ny'all are tuckered out already!\"\n",
            p1->name);
 
     sleep(1);
@@ -22745,16 +24064,12 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
   applyClashStartPassives(p1, s1, p2, s2); // รันให้ฝั่งซ้าย
   applyClashStartPassives(p2, s2, p1, s1); // รันให้ฝั่งขวา
 
-  if (PContinueUnbreakCoin <= 0) {
-    s1->Unbreakable += s1->UnbreakableUp[0];
-    if (s1->Unbreakable > s1->Coins)
-      s1->Unbreakable = s1->Coins;
-  }
-  if (EContinueUnbreakCoin <= 0) {
-    s2->Unbreakable += s2->UnbreakableUp[0];
-    if (s2->Unbreakable > s2->Coins)
-      s2->Unbreakable = s2->Coins;
-  }
+ int s1Unbreak = s1->Unbreakable + s1->UnbreakableUp[0];
+  if (s1Unbreak > s1->Coins)
+    s1Unbreak = s1->Coins;
+  int s2Unbreak = s2->Unbreakable + s2->UnbreakableUp[0];
+  if (s2Unbreak > s2->Coins)
+    s2Unbreak = s2->Coins;
 
   int PCoinBoost = 0;
   if (s1->CoinPower >= 0) {
@@ -22763,7 +24078,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
     PCoinBoost = p1->MinusCoinPowerDrop[0] - p1->PlusCoinPowerBoost[0];
   }
 
-  if (s1->Unbreakable > 0) {
+  if (s1Unbreak > 0) {
     printf("\nPlayer: '%s' | BasePower %d | CoinPower %d | Coins %d | Offense "
            "%d | "
            "Defense %d | Unbreakable %d\n",
@@ -22771,7 +24086,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
            s1->BasePower + s1->BasePowerBoost[0] +
                (p1->BasePowerUp[0] - p1->BasePowerDown[0]),
            s1->CoinPower + s1->CoinPowerBoost[0] + PCoinBoost, s1->Coins,
-           playerTempOffense, playerTempDefense, s1->Unbreakable);
+           playerTempOffense, playerTempDefense, s1Unbreak);
   } else {
     printf("\nPlayer: '%s' | BasePower %d | CoinPower %d | Coins %d | Offense "
            "%d | "
@@ -22790,7 +24105,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
     ECoinBoost = p2->MinusCoinPowerDrop[0] - p2->PlusCoinPowerBoost[0];
   }
 
-  if (s2->Unbreakable > 0) {
+  if (s2Unbreak > 0) {
     printf(
         "Enemy: '%s' | BasePower %d | CoinPower %d | Coins %d | Offense %d | "
         "Defense %d | Unbreakable %d\n",
@@ -22798,7 +24113,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         s2->BasePower + s2->BasePowerBoost[0] +
             (p2->BasePowerUp[0] - p2->BasePowerDown[0]),
         s2->CoinPower + s2->CoinPowerBoost[0] + ECoinBoost, s2->Coins,
-        enemyTempOffense, enemyTempDefense, s2->Unbreakable);
+        enemyTempOffense, enemyTempDefense, s2Unbreak);
   } else {
     printf(
         "Enemy: '%s' | BasePower %d | CoinPower %d | Coins %d | Offense %d | "
@@ -22895,6 +24210,12 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         SkillStats *s = sideSkills[side];
         int rem = sideRemCoins[side]; // จำนวนเหรียญที่เหลืออยู่ตอนนี้
 
+        if (i < rem && isId(c->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+            s == &c->skills[5] && i == rem - 1 && c->skills[0].active > 0) {
+          *(targetBuffVars[side]) = c->skills[0].active;
+          printf("%s: this Coin Power +%d\n", c->name, c->skills[0].active);
+        }
+
         if (isId(c->ID, "The House of Spiders: The Thumb Nursefather Rodion") ==
                 0 &&
             (s == &c->skills[4] || s == &c->skills[5]) &&
@@ -22952,7 +24273,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
                   p1->PlusCoinPowerBoost[0] - p1->PlusCoinPowerDrop[0];
             } else {
               charClashBoost1 +=
-                  p1->MinusCoinPowerBoost[0] - p1->MinusCoinPowerDrop[0];
+                  p1->MinusCoinPowerDrop[0] - p1->MinusCoinPowerBoost[0];
             }
             playerTotal += PlayerCoinBuff + s1->CoinPower +
                            s1->CoinPowerBoost[0] + charClashBoost1;
@@ -22974,7 +24295,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
                   p2->PlusCoinPowerBoost[0] - p2->PlusCoinPowerDrop[0];
             } else {
               charClashBoost2 +=
-                  p2->MinusCoinPowerBoost[0] - p2->MinusCoinPowerDrop[0];
+                  p2->MinusCoinPowerDrop[0] - p2->MinusCoinPowerBoost[0];
             }
             enemyTotal += EnemyCoinBuff + s2->CoinPower +
                           s2->CoinPowerBoost[0] + charClashBoost2;
@@ -23194,11 +24515,11 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         printf("\n");
       }
 
-      // Unbreakable lost
-      if (s2->Unbreakable > 0 && enemyUnbreakableLost < s2->Unbreakable &&
-          s2->Unbreakable > enemyCoins) {
-        enemyUnbreakableLost++;
-      }
+     // Unbreakable lost (ฝั่ง Enemy)
+if (s2Unbreak > 0 && enemyUnbreakableLost < s2Unbreak &&
+    s2Unbreak > enemyCoins) {
+  enemyUnbreakableLost++;
+}
 
       if (enemyCoins <= 0 && isId(p1->ID, "Shadow") == 0) {
         // ถ้าฝั่ง Player (Shadow) เป็นผู้ชนะ Clash
@@ -23317,11 +24638,11 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         printf("\n");
       }
 
-      // Unbreakable lost
-      if (s1->Unbreakable > 0 && playerUnbreakableLost < s1->Unbreakable &&
-          s1->Unbreakable > playerCoins) {
-        playerUnbreakableLost++;
-      }
+// Unbreakable lost (ฝั่ง Player)
+if (s1Unbreak > 0 && playerUnbreakableLost < s1Unbreak &&
+    s1Unbreak > playerCoins) {
+  playerUnbreakableLost++;
+}
 
       if (playerCoins <= 0 && isId(p2->ID, "Shadow") == 0) {
         // ถ้าฝั่ง Enemy (Shadow) เป็นผู้ชนะ Clash
@@ -23399,9 +24720,9 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
       attackPhase(p2, result.enemyskillUsed, result.enemyTempOffense,
                   result.enemyTempDefense, p1, result.playerskillUsed,
                   result.playerTempOffense, result.playerTempDefense,
-                  (result.enemyCoins > result.enemyskillUsed->Unbreakable)
+                  (result.enemyCoins > s2Unbreak)
                       ? result.enemyCoins
-                      : result.enemyskillUsed->Unbreakable,
+                      : s2Unbreak,
                   result.enemyUnbreakableLost, clashCount);
 
     } else {
@@ -23428,10 +24749,10 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
       attackPhase(p1, result.playerskillUsed, result.playerTempOffense,
                   result.playerTempDefense, p2, result.enemyskillUsed,
                   result.enemyTempOffense, result.enemyTempDefense,
-                  (result.playerCoins > result.playerskillUsed->Unbreakable)
+                  (result.playerCoins > s1Unbreak)
                       ? result.playerCoins
-                      : result.playerskillUsed->Unbreakable,
-                  result.playerskillUsed->Unbreakable, clashCount);
+                      : s1Unbreak,
+                  result.playerUnbreakableLost, clashCount);
     }
 
     result.winner = 99;
@@ -23445,9 +24766,9 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
       attackPhase(p1, result.playerskillUsed, result.playerTempOffense,
                   result.playerTempDefense, p2, result.enemyskillUsed,
                   result.enemyTempOffense, result.enemyTempDefense,
-                  (result.playerCoins > result.playerskillUsed->Unbreakable)
+                  (result.playerCoins > s1Unbreak)
                       ? result.playerCoins
-                      : result.playerskillUsed->Unbreakable,
+                      : s1Unbreak,
                   result.playerUnbreakableLost, clashCount);
 
     } else {
@@ -23475,10 +24796,10 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
       attackPhase(p2, result.enemyskillUsed, result.enemyTempOffense,
                   result.enemyTempDefense, p1, result.playerskillUsed,
                   result.playerTempOffense, result.playerTempDefense,
-                  (result.enemyCoins > result.enemyskillUsed->Unbreakable)
+                  (result.enemyCoins > s2Unbreak)
                       ? result.enemyCoins
-                      : result.enemyskillUsed->Unbreakable,
-                  s2->Unbreakable, clashCount);
+                      : s2Unbreak,
+                  result.enemyUnbreakableLost, clashCount);
     }
 
     result.winner = 99;
@@ -24212,6 +25533,8 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
     player->skills[5].active = 0; // Consumes for evade flag (0=unused, 1=used)
     player->skills[6].active = 0; // Consumes Count
 
+    player->defenseSkill[2].active = 0; // 1 times per times damage up Maestro's Critique
+
     // 0=Atk, 1=Guard, 2=Evade, 3=Counter, 4=ClashableGuard, 5=ClashableCounter
     player->defenseSkill[1] = (SkillStats){
         "Curating the Exhibition", 4, 10, 1, 0, 2, 1, 0, 0, 0, 0, 2};
@@ -24346,6 +25669,91 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
     player->numDefenseSkills = 1; // <-- important
 
     player->numSkills = 8; // <-- important
+  } else if (pIndex == 16) {
+    player->name = "The One Who Shall Grip Sinclair";
+    player->HP = 131;
+    player->MAX_HP = 131;
+    player->MinSpeed = 3;
+    player->MaxSpeed = 8;
+    player->sanityGainBase = -10;
+    player->sanityLossBase = -10;
+    player->immuneToPanicSkip = 1;
+    player->skills[0] = (SkillStats){"Coerced Judgement", 8, -2, 2, 4, -4, 1, 0, 0, 3, 1};
+    player->skills[1] = (SkillStats){"Amoral Enactment", 16, -4, 4, 5, -4, 1, 0, 0, 2, 1};
+    player->skills[2] = (SkillStats){"Self-destructive Purge", 30, -12, 3, 5, -4, 1, 0, 0, 1, 1};
+    player->skills[3] = (SkillStats){"Total Annihilation Purge", 35, -7, 5, 6, -4, 1, 0, 5, 0, 1};
+
+    // BasePower, CoinPower, Coins, Offense, Defense, DmgMutiplier, active,
+    // Unbreakable, Copies, Clashable
+
+    // Passive
+    player->Passive = 0;          // Fanatic
+    player->skills[0].active = 0; // Fanatic Next turn
+    player->skills[1].active = 0; // Nail
+    player->skills[2].active = 0; // Incomplete Sign
+    player->skills[3].active = 0; // Unstagger flag
+
+    // 0=Atk, 1=Guard, 2=Evade, 3=Counter, 4=ClashableGuard, 5=ClashableCounter
+    player->defenseSkill[0] = (SkillStats){"Enough...", 17, -7, 1, 0, 2, 1, 0, 0, 0, 0, 1};
+
+    player->numDefenseSkills = 1; // <-- important
+
+    player->numSkills = 4; // <-- important
+  } else if (pIndex == 17) {
+    player->name = "Blade of the House of Spiders Ryōshū";
+    player->HP = 111;
+    player->MAX_HP = 111;
+    player->MinSpeed = 3;
+    player->MaxSpeed = 7;
+    player->skills[0] = (SkillStats){"Tripleslash [三連]", 3, 3, 3, 2, 2, 1, 0, 0, 3, 1};
+    player->skills[1] = (SkillStats){"Slay the Heavens - Tiansha [天殺]", 16, 2, 1, 2, 2, 1, 0, 0, 0, 0};
+    player->skills[2] = (SkillStats){"Tripleslash - Echoshear [三連 - 殘]", 4, 4, 3, 3, 2, 1, 0, 0, 2, 1};
+    player->skills[3] = (SkillStats){"Inevitable Termination [必然殺]", 10, 4, 1, 4, 2, 1, 0, 0, 0, 0};
+    player->skills[4] = (SkillStats){"Rend Space [空間斬]", 10, 12, 1, 4, 2, 1, 0, 0, 1, 1};
+    player->skills[5] = (SkillStats){"Rend Space - Echoshear [空間斬 - 殘]", 16, 1, 2, 5, 2, 1, 0, 0, 0, 1};
+    player->skills[6] = (SkillStats){"Rend Space - String Connection [空間斬 - 緣]", 14, 3, 2, 4, 2, 1, 0, 0, 0, 1};
+
+    // BasePower, CoinPower, Coins, Offense, Defense, DmgMutiplier, active,
+    // Unbreakable, Copies, Clashable
+
+    // Passive & State Tracking
+    player->Passive = 0;           // String Severance [絕緣] (0..4)
+    player->skills[0].active = 0;  // Entanglement
+    player->skills[1].active = 0;  // Entanglement Min Cap (0..5)
+    player->skills[2].active = 4;  // Entanglement Max Cap (4..9)
+    player->skills[3].active = 0;  // Dihui Star's Blade (0..70)
+    player->skills[4].active = 0;  // Dihui Star's Blade gained this turn (Max 25/turn)
+    player->skills[5].active = 0;  // Shin (心) - Dihui Star [地慧星] (0/1)
+    player->skills[6].active = 0;  // Rend Space - String Connection triggered (Once per Encounter)
+    player->skills[7].active = 0;  // Saikai Anti-Death flag (0=unused, 1=active this turn, 2=used)
+    player->skills[8].active = 0;  // Phantom Trace on enemy (0/1)
+    player->skills[9].active = 0;  // Bladetrail [Afterimage] on enemy (0..100)
+    player->skills[11].active = 0; // Entanglement from Phantom Trace this turn (0/1)
+    player->skills[12].active = 0; // Base Attack Skill hit Phantom Trace flag (0/1)
+    player->skills[13].active = 0; // Cumulative Poise Potency gained (for Afterimage Reverberation)
+    player->skills[14].active = 0; // Defeated Nursefathers bitmask (1=Rodion, 2=YiSang, 4=Outis, 8=HongLu)
+    player->skills[15].active = 0; // Outis death buff: Offense Level Up when hit (Max 2/turn)
+    player->skills[16].active = 0; // Slay the Heavens usage count (Max 4/Encounter)
+    player->skills[17].active = 0; // First Stagger Threshold removed flag (0/1)
+    player->skills[18].active = 0; // Rend Space - Echoshear Entanglement cap raise count (Max 2)
+    player->skills[19].active = 0; // Encounter Start initialized flag (0/1)
+
+    player->skills[10].name = NULL;
+    player->skills[10].BasePower = 0;     // Ally Alive (0/1)
+    player->skills[10].CoinPower = 0;     // Ally Bit (1/2/4/8)
+    player->skills[10].Coins = 0;         // Ally pIndex (14/11/15/13)
+    player->skills[10].Offense = 0;       // Ally MAX_HP
+    player->skills[10].DmgMutiplier = 0;  // Ally current HP
+    player->skills[10].active = 0;        // Inevitable Termination used this turn
+
+    // 0=Atk, 1=Guard, 2=Evade, 3=Counter, 4=ClashableGuard, 5=ClashableCounter
+    player->defenseSkill[0] = (SkillStats){"Phantom Step [殘像步]", 4, 10, 1, 0, 2, 1, 0, 0, 0, 0, 2};
+    player->defenseSkill[1].active = 0; // Phantom Step On Evade Poise counter (Max 3/turn)
+    player->defenseSkill[2].active = 0; // Phantom Step Combat Start Poise Count flag (0/1)
+
+    player->numDefenseSkills = 1; // <-- important
+
+    player->numSkills = 7; // <-- important
   } else if (pIndex == 99) {
     player->name = "Muga Ryōshū";
     player->HP = 403;
@@ -24481,6 +25889,49 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
         (SkillStats){"Scorching Incision", 15, 2, 3, 2, -1, 1, 1, 0, 3, 1};
     player->skills[2] =
         (SkillStats){"Following the Flow", 18, 2, 3, 3, -1, 1, 1, 0, 2, 1};
+    player->skills[3] =
+      (SkillStats){"I Shall Open the Path", 21, 3, 3, 4, -1, 1, 1, 0, 2, 1};
+    player->skills[4] =
+      (SkillStats){"Silence", 23, 3, 4, 5, -1, 1, 1, 0, 1, 1};
+    player->skills[5] =
+      (SkillStats){"Internal Bleeding", 26, 2, 3, 5, -1, 1, 1, 3, 0, 1};
+    player->skills[6] =
+      (SkillStats){"Blinding Bloodcleaver", 27, 2, 3, 6, -1, 1, 1, 3, 0, 1};
+    player->skills[7] =
+    (SkillStats){"Drown in Blood", 35, 3, 3, 8, -1, 1, 1, 3, 0, 1};
+    player->skills[8] =
+    (SkillStats){"Funeral for a Dead Bloodfiend", 45, 1, 5, 10, -1, 1, 1, 5, 0, 1};
+
+    // 0=Atk, 1=Guard, 2=Evade, 3=Counter, 4=ClashableGuard, 5=ClashableCounter
+    player->defenseSkill[0] =
+        (SkillStats){"Evade", 10, 5, 1, 0, -1, 1, 1, 1, 0, 1, 2};
+
+    player->Passive = 0;           // Shin (心) - The Red Gaze
+    player->skills[0].active = 0;  // Blinding Blood [盲血]
+    player->skills[1].active = 0;  // Superthermogenesis
+    player->skills[3].active = 0;  // EGO
+
+    player->numDefenseSkills = 1; // <-- important
+
+    player->numSkills = 9; // <-- important
+  }
+  else if (pIndex == 666) { // BasePower, CoinPower, Coins, Offense, Defense,
+                    // DmgMutiplier, active, Unbreakable, Copies, Clashable
+    player->name = "Fino - Zōka no Kami";
+    player->HP = 8470;
+    player->MAX_HP = 8470;
+    player->MinSpeed = 10;
+    player->MaxSpeed = 20;
+    player->immuneToPanicSkip = 1;
+    player->Sanity = 0;
+    player->sanityGainBase = 0;
+    player->sanityLossBase = 0;
+    player->skills[0] =
+        (SkillStats){"No one should be imprisoned", 20, 2, 3, 2, -1, 1, 0, 0, 3, 1};
+    player->skills[1] =
+        (SkillStats){"Thy path", 30, -2, 3, 2, -1, 1, 1, 0, 3, 1};
+    player->skills[2] =
+        (SkillStats){"If only this world is less cruel...", 35, 2, 3, 3, -1, 1, 1, 0, 2, 1};
     player->skills[3] =
       (SkillStats){"I Shall Open the Path", 21, 3, 3, 4, -1, 1, 1, 0, 2, 1};
     player->skills[4] =
@@ -25034,6 +26485,7 @@ static void executeCombatStartAttack(Character *attacker,
   int isTargetClashableCounter = targetSkill != NULL && targetSkill->skillType == 5; // clashableCounter
   int isTargetGuard = targetSkill != NULL && targetSkill->skillType == 1;   // Guard / Shield
   int isTargetCounter = targetSkill != NULL && targetSkill->skillType == 3; // Counter
+    int isTargetEvade = targetSkill != NULL && targetSkill->skillType == 2;   // Evade
 
   // สกิลเป้าหมายสามารถ Clash ได้ก็ต่อเมื่อกำหนด Clashable = 1, ไม่ติด Stagger, HP > 0 
   // และเป็นสกิลที่ปะทะได้ (รวมถึง Counter แบบ Clashable)
@@ -25056,33 +26508,27 @@ static void executeCombatStartAttack(Character *attacker,
   // =========================================================
   if (!targetCanClash) {
 
-    // 1.1 ถ้า defender ตั้งท่า Guard ไว้ (แบบไม่ Clash) ให้คำนวณ defensePhase เพื่อรับ Shield/Buff
     if (isTargetGuard && defender->HP > 0 && !isStaggered(defender)) {
       defensePhase(defender, targetSkill, attacker, attackSkill);
       targetSkill->UsedThisTurn = 1;
     }
 
-     if (isTargetCounter && defender->HP > 0 && !isStaggered(defender)) {
-    getEffectiveSkill(defender, attacker, attackSkill, targetSkill,
-    &targetOffense, &targetDefense);
-     }
+    if (isTargetEvade && defender->HP > 0 && !isStaggered(defender) &&
+        !isPanicked(defender)) {
+      getEffectiveSkill(defender, attacker, attackSkill, targetSkill,
+                        &targetOffense, &targetDefense);
+    }
 
-    // 1.2 ฝ่าย Attacker เข้าโจมตีเป้าหมายโดยตรง (Unopposed Attack)
     attackPhase(attacker, attackSkill, attackOffense, attackDefense, defender,
                 targetSkill, targetOffense, targetDefense, attackSkill->Coins,
                 0, 0);
 
-    // 1.3 ถ้าเป้าหมายตั้งท่า Counter ไว้ (Unclashable Counter)
-    // ต้องตรวจสอบหลังจาก Attacker โจมตีเสร็จแล้วว่า Defender ยังไม่ตายและไม่ติด Stagger
     if (isTargetCounter && defender->HP > 0 && !isStaggered(defender)) {
-
-      // คำนวณ Effective Skill สำหรับ Counter ของ Defender ให้ถูกต้องก่อนสวนกลับ
       int counterOffense = targetOffense;
       int counterDefense = targetDefense;
       getEffectiveSkill(defender, attacker, attackSkill, targetSkill,
                         &counterOffense, &counterDefense);
-        
-      // Defender ทำการโจมตี Counter สวนกลับใส่ Attacker
+
       attackPhase(defender, targetSkill, counterOffense, counterDefense, attacker,
                   attackSkill, attackOffense, attackDefense, targetSkill->Coins,
                   0, 0);
@@ -25164,6 +26610,223 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
   *tempDefense += chosenSkill->Defense;
 
 
+
+
+
+
+
+
+
+
+  // ---------------- Blade of the House of Spiders Ryōshū ----------------
+  if (isId(c->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+    // 1. Phantom Step [Combat Start]: +3 Poise Count (once per turn)
+    if (chosenSkill == &c->defenseSkill[0] && c->defenseSkill[2].active == 0) {
+      c->defenseSkill[2].active = 1;
+      inflictStatus(c->Poise, 0, 3, 0, 99, 0, 99);
+      printf("\n%s gains +3 Poise Count (%d)\n", c->name, c->Poise[1]);
+      sleep(1);
+    }
+
+    // 2. Saikai [再会]: Defense Skill at 20+ Poise -> Summon Nursefather Ally
+    if (chosenSkill == &c->defenseSkill[0] && c->Poise[0] >= 20 &&
+        c->HP > 0 && c2->HP > 0) {
+      c->Poise[0] -= 20;
+      printf("\n%s consumes 20 Poise (%d left) to summon a House of Spiders Nursefather ally!\n",
+             c->name, c->Poise[0]);
+      sleep(1);
+
+      const int candidateIdx[4] = {14, 11, 15, 13};
+      const int candidateBits[4] = {1, 2, 4, 8};
+      int avail[4], availCount = 0;
+      for (int k = 0; k < 4; k++) {
+        if (!(c->skills[14].active & candidateBits[k]))
+          avail[availCount++] = k;
+      }
+      int pick = (availCount > 0) ? avail[rand() % availCount] : (rand() % 4);
+      int allyIdx = candidateIdx[pick];
+      int allyBit = candidateBits[pick];
+
+      Character ally, dummyEnemy;
+      setupCharacters(&ally, &dummyEnemy, allyIdx, 0);
+
+      if (allyIdx == 14) { // Rodion
+        ally.Passive = 30;
+        ally.skills[10].active = 10;
+      } else if (allyIdx == 11) { // Yi Sang
+        ally.skills[3].active = 1;
+        ally.skills[4].active = 2;
+      } else if (allyIdx == 15) { // Outis
+        ally.skills[0].active = 0;
+        ally.skills[1].active = 1;
+        ally.Passive = 1;
+      } else if (allyIdx == 13) { // Hong Lu
+        ally.Passive = 21;
+        ally.Charge[0] = 1;
+        ally.Charge[1] = 10;
+      }
+
+      // เก็บข้อมูล Ally ไว้ใน skills[10]
+      c->skills[10].name = ally.ID;
+      c->skills[10].BasePower = 1;
+      c->skills[10].CoinPower = allyBit;
+      c->skills[10].Coins = allyIdx;
+      c->skills[10].Offense = (int)ally.MAX_HP;
+      c->skills[10].DmgMutiplier = ally.HP;
+
+      SkillStats *bestSkill = &ally.skills[0];
+      for (int i = 0; i < ally.numSkills; i++) {
+        if (ally.skills[i].Copies == 1) {
+          bestSkill = &ally.skills[i];
+          break;
+        }
+      }
+
+      printf("\n[Saikai] Summoned %s! (HP: %.0f / %.0f) attacks with '%s'!\n",
+             ally.name, ally.HP, ally.MAX_HP, bestSkill->name);
+      sleep(1);
+
+      int allyOff = bestSkill->Offense + ally.OffenseLevelUp[0] - ally.OffenseLevelDown[0];
+      int allyDef = bestSkill->Defense + ally.DefenseLevelUp[0] - ally.DefenseLevelDown[0];
+      int targetOff = targetSkill != NULL
+                          ? (c2->OffenseLevelUp[0] - c2->OffenseLevelDown[0]) +
+                                targetSkill->Offense
+                          : 0;
+      int targetDef = targetSkill != NULL
+                          ? (c2->DefenseLevelUp[0] - c2->DefenseLevelDown[0]) +
+                                targetSkill->Defense
+                          : 0;
+
+      executeCombatStartAttack(&ally, bestSkill, allyOff, allyDef, c2,
+                               targetSkill, targetOff, targetDef, fullPlayer);
+      c->skills[10].DmgMutiplier = ally.HP;
+
+      // If ally is still alive after attacking, Ryōshū executes them with Slay the Heavens - Tiansha
+      if (ally.HP > 0 && c->HP > 0) {
+        printf("\n%s uses 'Slay the Heavens - Tiansha [天殺]' against %s as an Unopposed Attack!\n",
+               c->name, ally.name);
+        sleep(1);
+
+         printf("\nThis %s's Skills does not trigger Defense Skills\n", c->name);
+        sleep(1);
+
+         if (c->skills[5].active == 1) { // Shin - Dihui Star
+          inflictStatus(c->Poise, 2, 1, 0, 99, 0, 99);
+          c->skills[13].active += 2;
+          printf("\n%s has 'Shin (心) - Dihui Star [地慧星]', gains +2 Poise Stack (%d) and +1 Poise Count (%d)\n",
+                 c->name, c->Poise[0], c->Poise[1]);
+          sleep(1);
+        }
+
+        if (c->skills[16].active < 4) {
+          c->skills[16].active++;
+          printf("\n%s loses 1 Offense Level and gains +1 Base Power for this unit's Attacks (%d; 4 times per encounter)\n",
+                 c->name, c->skills[16].active);
+        }
+
+        int slayOff = c->skills[1].Offense + c->OffenseLevelUp[0] -
+                      c->OffenseLevelDown[0] - c->skills[16].active;
+        int slayDef = c->skills[1].Defense + c->DefenseLevelUp[0] -
+                      c->DefenseLevelDown[0];
+        int allyCurDef = ally.DefenseLevelUp[0] - ally.DefenseLevelDown[0];
+
+        c->skills[1].BasePowerBoost[0] += c->skills[16].active;
+        attackPhase(c, &c->skills[1], slayOff, slayDef, &ally, NULL, 0,
+                    allyCurDef, c->skills[1].Coins, 0, 0);
+        c->skills[1].BasePowerBoost[0] -= c->skills[16].active;
+        c->skills[10].DmgMutiplier = ally.HP;
+      }
+
+      // เช็คการตายของ Ally (ทั้งกรณีโดน Counter ตาย หรือโดน Slay the Heavens ตาย)
+      if (ally.HP <= 0 && c->skills[10].BasePower == 1) {
+        c->skills[10].BasePower = 0;
+        c->skills[10].CoinPower = 0;
+        c->skills[10].DmgMutiplier = 0;
+        c->skills[10].name = NULL;
+
+        printf("\n%s was defeated!\n", ally.name);
+
+        if (c->skills[0].active < c->skills[2].active)
+          c->skills[0].active++;
+        printf("%s gains +1 Entanglement (%d/%d)\n", c->name,
+               c->skills[0].active, c->skills[2].active);
+
+        if (c->Passive < 4) {
+          c->Passive++;
+          printf("%s gains +1 String Severance [絕緣] (%d/4)\n",
+                 c->name, c->Passive);
+        }
+
+        if (!(c->skills[14].active & allyBit)) {
+          c->skills[14].active |= allyBit;
+          if (allyBit == 1) {
+            c->defenseSkill[0].CoinPower += 1;
+            printf("[String Severance - Rodion] Defense Skill Coin Power +1, Base Attack Skills deal +10%% damage against targets with Shield\n");
+          } else if (allyBit == 2) {
+              for (int k = 0; k < c->numSkills; k++) {
+                if (c->skills[k].skillType == 0 &&
+                    c->skills[k].Unbreakable < 1) {
+                  c->skills[k].Unbreakable = 1;
+                }
+              }
+            printf("[String Severance - Yi Sang] Base Attack Skills convert final Coin to Unbreakable Coin and deal +10%% damage with Unbreakable Coins\n");
+          } else if (allyBit == 4) {
+            printf("[String Severance - Outis] Take -20%% damage; when hit, gain 1 Offense Level Up (2 times per turn)\n");
+          } else if (allyBit == 8) {
+            c->MinSpeed += 1;
+            c->MaxSpeed += 1;
+            printf("[String Severance - Hong Lu] Gain 'Somatic Frisson-inspiring Melody' (Min & Max Speed +1, Base Attack Skills Clash Power +1 & +10%% damage)\n");
+          }
+        }
+        sleep(1);
+      }
+    }
+
+    // 3. Spacetime Afterimage Collapse [Combat Start]: Inevitable Termination before Base Attack Skill
+    if (c->skills[8].active > 0 &&
+        chosenSkill->skillType == 0 && c->skills[10].active == 0 && c->HP > 0 && c2->HP > 0) {
+           // Convert Base Skill before Inevitable Termination
+        chosenSkill->UnbreakableUp[0] = chosenSkill->Coins;
+        chosenSkill->FinalPowerBoost[0] += 1;
+
+      c->skills[10].active = 1;
+      c->skills[12].active = 1;
+
+      printf("\n%s targets enemy with 'Phantom Trace', uses 'Inevitable Termination [必然殺]'!\n",
+             c->name);
+      sleep(1);
+
+      printf("\nThis %s's Skills does not trigger Defense Skills\n", c->name);
+      sleep(1);
+
+      int itOff = c->skills[3].Offense + c->OffenseLevelUp[0] - c->OffenseLevelDown[0];
+      int itDef = c->skills[3].Defense + c->DefenseLevelUp[0] - c->DefenseLevelDown[0];
+      int targetOff = targetSkill != NULL
+                          ? (c2->OffenseLevelUp[0] - c2->OffenseLevelDown[0]) +
+                                targetSkill->Offense
+                          : 0;
+      int targetDef = targetSkill != NULL
+                          ? (c2->DefenseLevelUp[0] - c2->DefenseLevelDown[0]) +
+                                targetSkill->Defense
+                          : 0;
+
+      getEffectiveSkill(c, c2, targetSkill, &c->skills[3], &itOff, &itDef);
+      attackPhase(c, &c->skills[3], itOff, itDef, c2, NULL, targetOff,
+                  targetDef, c->skills[3].Coins, 0, 0);
+    }
+  }
+
+    // -------------------------------------------------
+
+// The One Who Shall Grip Sinclair - Defense Skill [Combat Start]
+  if (isId(c->ID, "The One Who Shall Grip Sinclair") == 0 &&
+      chosenSkill == &c->defenseSkill[0]) {
+    int spHeal = 5 + (rand() % 6);
+    updateSanity(c, -spHeal);
+    printf("\n%s loses %d Sanity (%d) from '%s'\n",
+           c->name, spHeal, c->Sanity, chosenSkill->name);
+    sleep(1);
+  }
 
   // ----------------------- The Red Gaze Vergilius --------------------------
 
@@ -25465,7 +27128,7 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
 
     c->AttackSkillPowerUp[1] += 2;
 
-    printf("\n%s gains +2 Attack Skill Power Up next turn\n", c->name);
+    printf("\n%s gains 2 Attack Skill Power Up next turn\n", c->name);
 
     sleep(1);
   }
@@ -25969,6 +27632,104 @@ void handleTurnStart(Character *player, Character *enemy,
 
     sleep(3);
   }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// ---------------- Blade of the House of Spiders Ryōshū ----------------
+
+  if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+    if (player->skills[19].active == 0) {
+      player->skills[19].active = 1;
+      printf("\n%s enters the Encounter: 0 Entanglement, 0 String Severance [絕緣]\n",
+             player->name);
+      sleep(1);
+    }
+
+    player->skills[4].active = 0;         // Dihui Star's Blade gained this turn
+    player->skills[10].active = 0;        // Inevitable Termination once per turn
+    player->skills[11].active = 0;        // Entanglement from Phantom Trace once per turn
+    player->skills[12].active = 0;        // Phantom Trace Base Skill flag
+    player->skills[15].active = 0;        // Outis death buff Offense Level Up count
+    player->defenseSkill[1].active = 0;   // Phantom Step On Evade Poise count
+    player->defenseSkill[2].active = 0;   // Phantom Step Combat Start Poise Count flag
+    player->skills[5].Coins = 2;          // Reset Rend Space - Echoshear base coins
+
+    // Dihui Star [地慧星]: Replace top Base Skill with Rend Space - Echoshear
+    if (player->skills[6].active == 1 && player->skills[3].active >= 50 &&
+        *playerSkill1 != 5 && *playerSkill2 != 5) {
+      *playerSkill1 = 5;
+      printf("\n%s is at 50+ Dihui Star's Blade (%d), replaces top Skill with 'Rend Space - Echoshear [空間斬 - 殘]'\n",
+             player->name, player->skills[3].active);
+      sleep(1);
+    }
+
+    // Spacetime Afterimage Collapse: Phantom Trace (60% + 10% per String Severance, max +40%)
+    player->skills[8].active = 0;
+    if (enemy->HP > 0) {
+      int chance = 60 + (player->Passive * 10);
+      if (chance > 100)
+        chance = 100;
+      if ((rand() % 100) < chance) {
+        player->skills[8].active = 1;
+        printf("\n%s inflicts 'Phantom Trace' on %s (%d%% chance)\n",
+               player->name, enemy->name, chance);
+        sleep(1);
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------------
+
+
+// ---------------- The One Who Shall Grip Sinclair ----------------
+
+// The One Who Shall Grip Sinclair - Turn Start
+  if (isId(player->ID, "The One Who Shall Grip Sinclair") == 0) {
+    // รีเซ็ตตัวติดตามบัฟของ Broken Sign ประจำเทิร์นนี้
+    player->skills[4].active = 0;
+    player->skills[5].active = 0;
+    player->skills[6].active = 0;
+
+    // 1. Nail Turn Start
+    if (player->skills[1].active > 0 && enemy->HP > 0) {
+      int nailAmt = player->skills[1].active;
+      inflictStatus(enemy->Bleed, 1, nailAmt, 0, 99, 0, 99);
+      printf("\n%s gains +1 Bleed Stack (%d) and +%d Bleed Count (%d)\n",
+             enemy->name, enemy->Bleed[0], nailAmt, enemy->Bleed[1]);
+      sleep(1);
+    }
+
+    // 2. Broken Sign 10 Stack -> แปลง "Self-destructive Purge" (2) เป็น "Total Annihilation Purge" (3)
+    // ให้สิทธิ์แถวบน (*playerSkill1) ก่อน และมีได้แค่ 1 ใบใน Dashboard
+    if (player->skills[2].active >= 10 &&
+        *playerSkill1 != 3 && *playerSkill2 != 3) {
+      if (*playerSkill1 == 2) {
+        *playerSkill1 = 3;
+        printf("\n%s is at 10 Broken Sign, converts '%s' on top Slot to '%s'\n",
+               player->name, player->skills[2].name, player->skills[3].name);
+        sleep(1);
+      } else if (*playerSkill2 == 2) {
+        *playerSkill2 = 3;
+        printf("\n%s is at 10 Broken Sign, converts '%s' on bottom Slot to '%s'\n",
+               player->name, player->skills[2].name, player->skills[3].name);
+        sleep(1);
+      }
+    }
+  }
+
+  // ----------------------------------------------------------------
 
   // ---------------- The Red Gaze Vergilius ----------------
   if (isId(player->ID, "The Red Gaze Vergilius") == 0) {
@@ -27854,6 +29615,29 @@ void handleBeforeFight(Character *player, Character *enemy,
     sleep(1);
   }
 
+    // The One Who Shall Grip Sinclair - 3-2 ready
+  if (isId(player->ID, "The One Who Shall Grip Sinclair") == 0 &&
+      (&player->skills[playerSkill1] == &player->skills[3] ||
+       &player->skills[playerSkill2] == &player->skills[3])) {
+
+    printf("\n%s: \"To purge the grounds with fire, and build anew a clean world.\"\n",
+           player->name);
+
+    sleep(1);
+  }
+
+  // Blade of the House of Spiders Ryōshū
+    if (isId(player->ID, "Blade of the House of Spiders Ryōshū") ==
+          0 &&
+      (&player->skills[playerSkill1] == &player->skills[5] ||
+       (&player->skills[playerSkill2] == &player->skills[5]))) {
+
+    printf("\n%s: \"I will cut down every one of you across every world... Scrape every last trace of you out of reality...\"\n", player->name);
+
+    sleep(1);
+
+  }
+
   // --------------------------- Sukuna:King of Curse
   // --------------------------------
 
@@ -28103,6 +29887,49 @@ void handleTurnEnd(Character *player, Character *enemy,
   // ----------------------------- Turn End ------------------------------
 
   SpeedState = 0;
+  
+   // ---------------- Blade of the House of Spiders Ryōshū ----------------
+
+    // Dihui Star [地慧星]: At 50+ Dihui Star's Blade -> Rend Space - String Connection
+    if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+    if (player->HP > 0 && enemy->HP > 0 && player->skills[3].active >= 50 &&
+        player->skills[6].active == 0) {
+      player->skills[6].active = 1;
+      player->skills[5].active = 1; // Shin (心) - Dihui Star
+      player->MinSpeed += 2;
+      player->MaxSpeed += 2;
+
+      printf("\n%s reached 50+ Dihui Star's Blade (%d)! Activates 'Rend Space - String Connection [空間斬 - 緣]' at Turn End!\n",
+             player->name, player->skills[3].active);
+      sleep(1);
+      printf("\n%s gains 'Shin (心) - Dihui Star [地慧星]' (Cannot Retreat for this Encounter)\n",
+             player->name);
+      sleep(1);
+
+      inflictStatus(player->Poise, 5, 0, 0, 99, 0, 99);
+       printf("\n%s gains +5 Poise Stack (%d)\n",
+             player->name, player->Poise[0]);
+      sleep(1);
+      player->skills[13].active += 5;
+
+      int scOff = player->skills[6].Offense + player->OffenseLevelUp[0] -
+                  player->OffenseLevelDown[0];
+      int scDef = player->skills[6].Defense + player->DefenseLevelUp[0] -
+                  player->DefenseLevelDown[0];
+      int eOff = enemy->OffenseLevelUp[0] - enemy->OffenseLevelDown[0];
+      int eDef = enemy->DefenseLevelUp[0] - enemy->DefenseLevelDown[0];
+
+      getEffectiveSkill(player, enemy, NULL, &player->skills[6], &scOff, &scDef);
+      attackPhase(player, &player->skills[6], scOff, scDef, enemy, NULL, eOff,
+                  eDef, player->skills[6].Coins, 0, 0);
+    }
+
+    player->skills[8].active = 0;
+    player->skills[12].active = 0;
+  }
+
+  // ------------------------------------------------------------------------
+
 
   // -------------- Special Status Effects --------------
 
@@ -28305,6 +30132,53 @@ void handleTurnEnd(Character *player, Character *enemy,
 
 
 
+
+
+
+
+
+
+
+
+
+
+  // ---------------- Blade of the House of Spiders Ryōshū ----------------
+  
+  if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0) {
+    if (player->skills[7].active == 1) {
+      player->skills[7].active = 2;
+      if (player->HP < 1)
+        player->HP = 1;
+    }
+  }
+
+  // ------------------------------------------------------------------------
+
+// The One Who Shall Grip Sinclair - Nail & Fanatic Turn End
+  if (isId(player->ID, "The One Who Shall Grip Sinclair") == 0) {
+    if (player->skills[1].active > 0) {
+      player->skills[1].active /= 2;
+      printf("\n%s's Nails are halved (%d)\n", enemy->name,
+             player->skills[1].active);
+    }
+
+    if (player->Passive > 0) {
+      player->Passive = 0;
+      printf("\n%s loses 'Fanatic'\n", player->name);
+    }
+
+    if (player->skills[0].active > 0) {
+      player->Passive += player->skills[0].active;
+      printf("\n%s gains %d Fanatic next turn\n", player->name,
+             player->skills[0].active);
+      player->skills[0].active = 0;
+    }
+
+    player->skills[4].active = 0;
+    player->skills[5].active = 0;
+    player->skills[6].active = 0;
+  }
+
 // ------------------ The Red Gaze Vergilius ------------------
 
   // The Red Gaze Vergilius - Turn End
@@ -28369,6 +30243,7 @@ void handleTurnEnd(Character *player, Character *enemy,
     player->skills[5].skillType = 0;    // 0 = Atk
     player->skills[5].Clashable = 1;    // 1 = Clashable
     player->defenseSkill[2].active = 0; // Counter Check reset
+    player->defenseSkill[7].active = 0; // Once per skill gain 1 additon middle grudge
 
     // Gain damage on lose sp
     if (player->defenseSkill[5].active && player->skills[3].active > 0) {
@@ -28695,6 +30570,7 @@ void handleTurnEnd(Character *player, Character *enemy,
     }
 
     player->skills[2].active = 0; // รีเซ็ต Critique ต่อเทิร์น
+    player->defenseSkill[2].active = 0; // รีเซ็ต Critique ต่อเทิร์น
   }
 
   // ------------------------------------------------------------------------------------------
@@ -29847,6 +31723,34 @@ void handleTurnEnd(Character *player, Character *enemy,
 
   // ---------------------- Anti death effect ----------------------
 
+  // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
+  if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+      ((player->HP <= 0 && player->skills[7].active == 0) ||
+       player->skills[7].active == 1)) {
+    if (player->skills[7].active == 0) {
+      printf("\n%s's 'Saikai [再会]' activated! HP does not drop below 1 for the turn (Once per Encounter)\n",
+             player->name);
+      sleep(1);
+    }
+    player->skills[7].active = 1;
+    if (player->HP < 1)
+      player->HP = 1;
+  }
+
+  // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
+  if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+      ((player->HP <= 0 && player->skills[7].active == 0) ||
+       player->skills[7].active == 1)) {
+    if (player->skills[7].active == 0) {
+      printf("\n%s's 'Saikai [再会]' activated! HP does not drop below 1 for the turn (Once per Encounter)\n",
+             player->name);
+      sleep(1);
+    }
+    player->skills[7].active = 1;
+    if (player->HP < 1)
+      player->HP = 1;
+  }
+
   // Erlking Heathcliff Faded promise for wild hunt
   if (isId(enemy->ID, "Erlking Heathcliff") == 0 &&
       isId(player->ID, "Heathcliff:Wild Hunt") == 0 &&
@@ -30643,11 +32547,12 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
 
   SkillStats *playerSkillEffective = NULL;
 
-  /**/
+  /*
   player->MAX_HP = 3000;
   player->HP = 3000;
   enemy.MAX_HP = 3000;
   enemy.HP = 3000;
+  */
 
   while (player->HP > 0 && enemy.HP > 0) {
 
@@ -31352,17 +33257,21 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
           }
 
         } else {
-          attackPhase(
-              player, clash.playerskillUsed, clash.playerTempOffense,
-              clash.playerTempDefense, &enemy, clash.enemyskillUsed,
-              clash.enemyTempOffense, clash.enemyTempDefense,
-              (clash.playerskillUsed->Unbreakable > 0)
-                  ? ((clash.playerCoins > clash.playerskillUsed->Unbreakable)
-                         ? clash.playerCoins
-                         : clash.playerskillUsed->Unbreakable)
-                  : clash.playerCoins,
-              clash.playerUnbreakableLost, clash.ClashCount);
-        }
+           int pEffUnbreak = clash.playerskillUsed->Unbreakable +
+                                clash.playerskillUsed->UnbreakableUp[0];
+              if (pEffUnbreak > clash.playerskillUsed->Coins)
+                pEffUnbreak = clash.playerskillUsed->Coins;
+              int pFinalCoins = (pEffUnbreak > 0)
+                                    ? ((clash.playerCoins > pEffUnbreak) ? clash.playerCoins : pEffUnbreak)
+                                    : clash.playerCoins;
+
+              attackPhase(player, clash.playerskillUsed,
+                          clash.playerTempOffense, clash.playerTempDefense,
+                          &enemy, clash.enemyskillUsed, clash.enemyTempOffense,
+                          clash.enemyTempDefense,
+                          pFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
+                          clash.playerUnbreakableLost, clash.ClashCount);
+            }
       } else if (clash.winner == 2) {
         if (clash.enemyskillUsed->skillType == 4) {
           // --- [Clashable Guard Win Effect] ---
@@ -31379,16 +33288,20 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
             player->Tremor[4] = 0;
           }
         } else {
-          attackPhase(
-              &enemy, clash.enemyskillUsed, clash.enemyTempOffense,
-              clash.enemyTempDefense, player, clash.playerskillUsed,
-              clash.playerTempOffense, clash.playerTempDefense,
-              (clash.enemyskillUsed->Unbreakable > 0)
-                  ? ((clash.enemyCoins > clash.enemyskillUsed->Unbreakable)
-                         ? clash.enemyCoins
-                         : clash.enemyskillUsed->Unbreakable)
-                  : clash.enemyCoins,
-              clash.enemyUnbreakableLost, clash.ClashCount);
+             int eEffUnbreak = clash.enemyskillUsed->Unbreakable +
+                                clash.enemyskillUsed->UnbreakableUp[0];
+              if (eEffUnbreak > clash.enemyskillUsed->Coins)
+                eEffUnbreak = clash.enemyskillUsed->Coins;
+              int eFinalCoins = (eEffUnbreak > 0)
+                                    ? ((clash.enemyCoins > eEffUnbreak) ? clash.enemyCoins : eEffUnbreak)
+                                    : clash.enemyCoins;
+
+              attackPhase(&enemy, clash.enemyskillUsed,
+                          clash.enemyTempOffense, clash.enemyTempDefense,
+                          player, clash.playerskillUsed, clash.playerTempOffense,
+                          clash.playerTempDefense,
+                          eFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
+                          clash.enemyUnbreakableLost, clash.ClashCount);
         }
       }
     }
@@ -32191,16 +34104,20 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
               boss->Tremor[4] = 0;
             }
           } else {
-            attackPhase(
-                player, clash.playerskillUsed, clash.playerTempOffense,
-                clash.playerTempDefense, boss, clash.enemyskillUsed,
-                clash.enemyTempOffense, clash.enemyTempDefense,
-                (clash.playerskillUsed->Unbreakable > 0)
-                    ? ((clash.playerCoins > clash.playerskillUsed->Unbreakable)
-                           ? clash.playerCoins
-                           : clash.playerskillUsed->Unbreakable)
-                    : clash.playerCoins,
-                clash.playerUnbreakableLost, clash.ClashCount);
+           int pEffUnbreak = clash.playerskillUsed->Unbreakable +
+                                clash.playerskillUsed->UnbreakableUp[0];
+              if (pEffUnbreak > clash.playerskillUsed->Coins)
+                pEffUnbreak = clash.playerskillUsed->Coins;
+              int pFinalCoins = (pEffUnbreak > 0)
+                                    ? ((clash.playerCoins > pEffUnbreak) ? clash.playerCoins : pEffUnbreak)
+                                    : clash.playerCoins;
+
+              attackPhase(player, clash.playerskillUsed,
+                          clash.playerTempOffense, clash.playerTempDefense,
+                          &enemy, clash.enemyskillUsed, clash.enemyTempOffense,
+                          clash.enemyTempDefense,
+                          pFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
+                          clash.playerUnbreakableLost, clash.ClashCount);
           }
         } else if (clash.winner == 2) {
           if (clash.enemyskillUsed->skillType == 4) {
@@ -32218,16 +34135,20 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
               player->Tremor[4] = 0;
             }
           } else {
-            attackPhase(
-                boss, clash.enemyskillUsed, clash.enemyTempOffense,
-                clash.enemyTempDefense, player, clash.playerskillUsed,
-                clash.playerTempOffense, clash.playerTempDefense,
-                (clash.enemyskillUsed->Unbreakable > 0)
-                    ? ((clash.enemyCoins > clash.enemyskillUsed->Unbreakable)
-                           ? clash.enemyCoins
-                           : clash.enemyskillUsed->Unbreakable)
-                    : clash.enemyCoins,
-                clash.enemyUnbreakableLost, clash.ClashCount);
+                int eEffUnbreak = clash.enemyskillUsed->Unbreakable +
+                                clash.enemyskillUsed->UnbreakableUp[0];
+              if (eEffUnbreak > clash.enemyskillUsed->Coins)
+                eEffUnbreak = clash.enemyskillUsed->Coins;
+              int eFinalCoins = (eEffUnbreak > 0)
+                                    ? ((clash.enemyCoins > eEffUnbreak) ? clash.enemyCoins : eEffUnbreak)
+                                    : clash.enemyCoins;
+
+              attackPhase(&enemy, clash.enemyskillUsed,
+                          clash.enemyTempOffense, clash.enemyTempDefense,
+                          player, clash.playerskillUsed, clash.playerTempOffense,
+                          clash.playerTempDefense,
+                          eFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
+                          clash.enemyUnbreakableLost, clash.ClashCount);
           }
         }
       }
@@ -32295,6 +34216,8 @@ int main() {
       "The House of Spiders: The Ring Nursefather Hong Lu",
       "The House of Spiders: The Thumb Nursefather Rodion",
       "The House of Spiders: The Middle Nursefather Outis",
+      "The One Who Shall Grip Sinclair",
+      "Blade of the House of Spiders Ryōshū",
   };
   // คำนวณจำนวนรายการที่มีทั้งหมดใน Array
   int numIdentities = sizeof(identity) / sizeof(identity[0]);
@@ -33448,10 +35371,10 @@ int main() {
         printf("\n 1. Whistles\n When attack or Evade enemy for 3 times (Once "
                "per Skills), Next Turn Start: gains 15 Sanity and apply 2 "
                "'Fanatic' on self\n");
-        printf("\n 2. Fanatic\n Skill Final Power +(Stack) against enemy with "
-               "'Nail' for this turn\n");
-        printf("\n 3. Nail\n"
-               " - Turn Start: Gain 1 Bleed and (Stack) Bleed Count\n"
+        printf("\n 2. Fanatic\n Gained by Certain Skills:\n Skill Final Power +(Stack) against enemy with "
+               "\x1b[0;31mNail\x1b[0m for this turn\n");
+        printf("\n 3. Nail\n Infliction by Certain Skills:\n"
+               " - Turn Start: Gain 1 \x1b[0;31mBleed\n\x1b[0m Stack and (Stack) \x1b[0;31mBleed\n\x1b[0m Count\n"
                " - Turn End: Halve this effect's Stack (Rounded down)\n");
         printf(
             "\n 4. Bleed\n When Inflicted by Certain Skills: At 1+ Count, or "
@@ -34021,6 +35944,239 @@ int main() {
                " - Max Stack: 10\n"
                " - Final Power +1 for Base Skills for every 5 Stack (Max 2)\n"
                " - Base Skills deal +5%% damage for every Stack (Max 50%%)\n");
+      } else if (selected_identity - 1 == 16) {
+        // Taunt
+        printf("\"Everything—I'll burn it all… and my whole disgusting life, too.\"\n\n");
+
+        // Story / Lore
+        printf(
+            "Broken by manipulation and consumed by self-loathing, this "
+            "tormented youth serves as the cult's ultimate instrument of "
+            "destruction, driven by a desperate desire to burn everything "
+            "away—including his own life. His terrifying strength stems from "
+            "his shattered sanity, the blinding fanaticism forced upon his "
+            "mind, and the incomplete Sign burning faintly upon his forehead. "
+            "Abandoning all reason for ecstatic agony, he brutally crushes "
+            "heretics beneath a massive halberd, wreathed in the searing "
+            "flames of his own despair.\n\n");
+
+        // Description
+        printf("A character with minus coins power the lower Sanity the stronger he is, playing with strong power and stack his unique effect to empower him\n\n");
+
+        // Passive
+        printf("Passive Skills:\n");
+        printf("\n 1. Burn\n Infliction by Certain Skills:\n"
+               " - Max Stack: 99\n"
+               " - Max Count: 99\n"
+               " - At 1+ Count, or at 1+ Stack (Turn End: When triggering, at "
+               "1+ Count and 0 Stack, Count as 1 Stack, if at 0 Count and 1+ "
+               "Stack, Count as 1 Count)\n"
+               " - Turn End: Take fixed damage equal to (Stack); then lose 1 "
+               "Count\n"
+               " - When reach 0 Count, loses all Stack too\n");
+        printf("\n 2. Bleed\n"
+               " - Max Stack: 99\n"
+               " - Max Count: 99\n"
+               " - When Inflicted by Certain Skills: At 1+ Count, or at 1+ "
+               "Stack (When triggering, at 1+ Count and 0 Stack, Count as 1 "
+               "Stack, if at 0 Count and 1+ Stack, Count as 1 Count)\n"
+               " - When this unit tossing the Attack Skill's Coins or Clashing "
+               "end for one round, take fixed damage equal to (Stack); then "
+               "lose 1 Count\n"
+               " - When reach 0 Count, loses all Stack too\n");
+        printf("\n 3. Cornering\n"
+            " If this unit is below 0 Sanity, deals +1%% damage for every 1 below Sanity from 0 (Max 20%%)\n"
+
+            "\n\x1b[1;30m\"If there is nothing left for me... I will get you with me then!\"\x1b[0m\n");
+        printf("\n 4. Fanatic\n Gained by Certain Skills:\n Skill Final Power +(Stack) against enemy with "
+               "\x1b[0;31mNail\x1b[0m for this turn\n");
+        printf("\n 5. Nail\n Infliction by Certain Skills:\n"
+               " - Turn Start: Gain 1 \x1b[0;31mBleed\x1b[0m Stack and (Stack) \x1b[0;31mBleed\x1b[0m Count\n"
+               " - Turn End: Halve this effect's Stack (Rounded down)\n");
+        printf("\n 6. The Sign\n"
+               " This unit gains \x1b[0;33mBroken Sign\x1b[0m, if any of the following conditions are met:\n"
+               " - Before attack while this unit is below 0 Sanity, gain 1 Stack\n"
+               " - When using a Skill \"Self-destructive Purge, gain 2 Stack\"\n"
+               " - Every time this unit loses 5%% HP, gain 1 Stack\n"
+
+               "\n \x1b[0;33mBroken Sign\x1b[0m\n"
+               " - Max Stack: 10\n"
+               " - Deal +5%% damage for every Stack (Max 25%%)\n"
+               " - Inflict +1 \x1b[0;31mBleed\x1b[0m Stack against target with \x1b[0;31mBurn\x1b[0m for every 2 Stack (Max 5)\n"
+               " - At 5+ Stack, Base Power +1\n"
+               " - At 10 Stack, Base Power +2 and Attack Power +2 instead\n"
+
+               "\n At 10 \x1b[0;33mBroken Sign\x1b[0m Stack, convert a "
+            "Base Skill \"Self-destructive Purge\" to \"Total Annihilation Purge\" (prioritizes the Skill on the top Slot's "
+            "row; Only 1 copy of this Skill can exist on the Dashboard)\n"
+              
+              "\n\x1b[1;30m\"A brand carved not by divine grace, but by agonizing guilt. "
+              "Every swing of my halberd sears my flesh, yet this fractured mark upon "
+              "my brow refuses to fade——pulsing with a suffocating heat.\n"
+              "...Yes, Faust. Everything in this filthy world... I will burn it all "
+              "to ash.\"\x1b[0m\n");
+        printf("\n 7. Fixed Panic\n This unit's Panic Type does not change "
+               "when inflicted with an effect that changes Panic Types. "
+               "Instead, this unit is inflicted with an effect that is "
+               "inflicted against Non-Sanity Units.\n");
+        printf("\n 8. Panic Type - Mad Flame\n "
+          "This unit loses Sanity upon winning the Clash and gains Sanity upon losing the Clash\n"
+
+           " Low Morale:\n"
+               "  - Turn Start: Gain 2 \x1b[0;31mDefense Level Down\x1b[0m and +2 \x1b[0;33mMinus Coin Power Drop\x1b[0m\n"
+               " Panic:\n"
+               "  - Turn Start: Gain 5 \x1b[0;31mDefense Level Down\x1b[0m, gain +3 \x1b[0;33mFinal Power Up\x1b[0m and +5%% damage for every \x1b[0;33mBroken Sign\x1b[0m on self\n"
+              );
+      } else if (selected_identity - 1 == 17) {
+        // Taunt
+        printf("\"I will take you to hell. If that's what it takes to burn and cut through the Nursefathers... Then yes, I will gladly become a bottomless pit for you to cast down every ugly secret you would rather forget and never see surfaced again. So come. There in its depths... await all of me from every path, waiting with our blades drawn to cut down all of you.\"\n\n");
+
+       // Story / Lore
+        printf(
+            "Tormented by years of abuse and neglect from the Nursefathers "
+            "of the Five Fingers, Yoshihide was molded into the House of "
+            "Spiders' ultimate living weapon. Sealed within the lightless "
+            "Time Vault until crushed by Temporal Entanglement, she is driven "
+            "by a hollow resolve to sever every frayed thread of her past and "
+            "cut down the captors who tainted every moment of her existence. "
+            "Her terrifying strength stems from the Relic blade Arayashiki—"
+            "awakening from the Dihui Star into the Tiansha Star's true "
+            "power—and the selfless trance of Muga, where layers of agonizing "
+            "afterimages converge as one. Turning her sword against foes and "
+            "her own House alike, she sunders space and memory in searing "
+            "flames and crimson slashes, erasing every last trace of their "
+            "web into empty silence.\n\n");
+
+        // Description
+printf(
+            "A character that empowers herself every time she kills an ally "
+            "and unleashes extra attacks at specific timings.\n\n");
+
+        // Passive
+        printf("Passive Skills:\n");
+        printf("\n 1. Burn\n Infliction by Certain Skills:\n"
+               " - Max Stack: 99\n"
+               " - Max Count: 99\n"
+               " - At 1+ Count, or at 1+ Stack (Turn End: When triggering, at "
+               "1+ Count and 0 Stack, Count as 1 Stack, if at 0 Count and 1+ "
+               "Stack, Count as 1 Count)\n"
+               " - Turn End: Take fixed damage equal to (Stack); then lose 1 "
+               "Count\n"
+               " - When reach 0 Count, loses all Stack too\n");
+        printf("\n 2. Bleed\n"
+               " - Max Stack: 99\n"
+               " - Max Count: 99\n"
+               " - When Inflicted by Certain Skills: At 1+ Count, or at 1+ "
+               "Stack (When triggering, at 1+ Count and 0 Stack, Count as 1 "
+               "Stack, if at 0 Count and 1+ Stack, Count as 1 Count)\n"
+               " - When this unit tossing the Attack Skill's Coins or Clashing "
+               "end for one round, take fixed damage equal to (Stack); then "
+               "lose 1 Count\n"
+               " - When reach 0 Count, loses all Stack too\n");
+        printf("\n 3. Poise\n"
+               " - Max Stack: 99\n"
+               " - Max Count: 99\n"
+               " - When Gain by Certain Skills or effects: At 1+ Count, or at "
+               "1+ Stack (When triggering, at 1+ Count and 0 Stack, Count as 1 "
+               "Stack, if at 0 Count and 1+ Stack, Count as 1 Count)\n"
+               " - When Attack: Have a (Stack x 5)%% chance to 'Critical Hit' "
+               "(Boost damage by 20%%)\n"
+               " - If this unit deals Critical Hit, reduce 1 Count\n"
+               " - When reach 0 Count, loses all Stack too\n");
+        printf("\n 4. Saikai [再会]\n"
+            " Upon entering the Encounter for the first time, gain 0 \x1b[0;33mEntanglement\x1b[0m and 0 \x1b[0;33mString Severance [絕緣]\x1b[0m\n\n"
+
+            " When this unit takes damage that brings its HP down to 0, this unit's HP does not drop below 1 for the turn (Once per Encounter)\n\n"
+
+           " This Identity only counts as an \"Identity that applies \x1b[0;31mBurn\x1b[0m, \x1b[0;31mBleed\x1b[0m, and \x1b[0;33mPoise\x1b[0m\"\n"
+
+            "\n\x1b[1;30m'The things I dread seeing again always come back. The things I ache to see again never do.'"
+"'That is why I must steel my heart cold in the moment of reunion.'\x1b[0m\n"
+
+           "\n If this unit equipped Defense Skill at 20+ Poise:\n"
+           " - Combat Start: Consumes 20 Poise to summon \"The House of Spiders Nursefather\" ally randomly from the following 4 Identities:\n"
+           " · The House of Spiders: The Thumb Nursefather Rodion\n"
+           " · The House of Spiders: The Index Nursefather Yi Sang\n"
+           " · The House of Spiders: The Middle Nursefather Outis\n"
+           " · The House of Spiders: The Ring Nursefather Hong Lu\n"
+           " - An ally summoned attacks with their best Skill with 1 Copies as an Unopposed attack (While an ally is alive, transfer all damage taken by this unit to them)\n"
+           " · At the end of above attack, this unit uses \"Slay the Heavens - Tiansha\" against said ally as an Unopposed Attack\n"
+
+            "\n\x1b[1;30m*spit* \"How does that saying go again? That ya gotta venerate your parents like you venerate the very heavens?\"\x1b[0m\n"
+
+  "\n \x1b[0;33mEntanglement\x1b[0m\n"
+           " - Max Stack: 4\n"
+           " - Skill and Passive effects can increase Min & Max Stack of this effect to 5 and 9, respectively\n"
+          
+          "\n\x1b[1;30mThe threads of fate are entwined by encounter, and by the length of time surrendered unto another."
+"The myriad moments wherein one's time and another's overlap, be they fair or foul, will bind their strings in pitiless entanglement."
+"The time that has already been shared cannot be undone.\x1b[0m\n"
+
+"\n \x1b[0;33mString Severance [絕緣]\x1b[0m\n"
+           " - Max Stack: 4\n"
+           " - Gain 1 Stack for every The House of Spiders Nursefather ally death\n"
+           " - Gain a different unique effect based on which of The House of Spiders ally was defeated\n"
+           " - Take -7.5%% damage for every Stack\n"
+
+          "\n\x1b[1;30mAnd so, let it be cut and severed. Even if it strays from what it must be.\x1b[0m\n");
+        printf("\n 4. Spacetime Afterimage Collapse\n"
+          " Turn Start: Inflict \x1b[0;31mPhantom Trace\x1b[0m on all enemy at 60%% chance\n"
+          " - Inflict \x1b[0;31mPhantom Trace\x1b[0m at +10%% chance for every defeated The House of Spiders allied Identities (Max 40%%)\n"
+          " - Combat Start: If an enemy that has \x1b[0;31mPhantom Trace\x1b[0m is the main target of this unit's Base Attack Skills, use \"Inevitable Termination\" as an Unopposed Attack before using the said Base Attack Skill (Once per turn)\n"
+
+          "\n\x1b[1;30m\"Oho... What an ingenious way to use the Dihui Star's Blade, the sword that always leaves a lingering something in its wake. Attacks that are impossible to avoid seem a bit cheap, but... hah! I've got to say, I like that sword\"\x1b[0m\n\n"
+
+          " - On Base Attack Skill Use against the target that has \x1b[0;31mPhantom Trace\x1b[0m,\n"
+          " · Convert all Coins of the said Skill into \x1b[38;2;139;69;19mUnbreakable Coin\x1b[0ms and gain Final Power +1\n"
+          " · Gain 1 \x1b[0;33mEntanglement\x1b[0m (Once per turn)\n"
+
+          "\n\x1b[1;30m\"To be frayed without cease, and face each frayed strand of the future, and again continue to sever within each and every one of those futures...\"\n"
+"\"To endure that much fragmentation without losing oneself… That's a helluva lot of grit.\"\x1b[0m\n"
+
+          "\n \x1b[0;31mPhantom Trace\x1b[0m\n"
+           " - Max Stack: 1\n"
+            " - Take +5% damage from Blade of the House of Spiders Ryōshū's Base Attack Skills\n"
+
+"\n\x1b[1;30mA phantom trace (殘影) is not simply a faint shade left in passing. It is the shadow of times past, cruelly drawn across bygone days.\x1b[0m\n");
+        printf("\n 5. Dihui Star [地慧星]\n At 50+ \x1b[38;2;139;69;19mDihui Star's Blade\x1b[0m, activate \"Rend Space - String Connection\" against a random enemy at the very end of that turn (Once per Encounter)\n"
+
+          "\n\x1b[1;30m\"Taxidermied and immobilized does the foe lie in the trace the blade has rent in space.\"\n"
+"\"Such bladework is oft of utter keenness that its victims know not that they have been hewn; or even if they are somehow cognizant of the fact, they are affixed by a bladetrail that has seized the space they inhabit, only to bleed when the moment passes.\"\n"
+"\"Yet... the difference lies in how it cuts.\"\n"
+"\"The blade has indeed hewn but a singular trace, yet in sheathing it the wielder has conjured in their mind the multitude of slashes that have followed the same path—a most precise technique.\"\n"
+"\"Hm. Oft have I come across techniques such as that slash in the days following the incident, techniques that seem to contradict the very nature of causality.\"\x1b[0m\n"
+
+"\n - After using \"Rend Space - String Connection\" due to this effect, apply the following effects on self:\n"
+" · Cannot Retreat for this Encounter\n"
+" · Turn End: At 50+ \x1b[38;2;139;69;19mDihui Star's Blade\x1b[0m, replace a Base Skill with \"Rend Space - Echoshear\" at the next Turn Start (prioritizes the Skill on the Slot's top row on the Dashboard)\n"
+
+ "\n\x1b[1;30m\"This indeed paves a new avenue in the field of space-rending techniques.\"\n"
+"\"Have you heard? One might think that rending the very fabric of space is the culmination of the Way of the Blade, but the path extends beyond that. Continue training, and one develops their own unique style of doing so. It adds another layer of artistry by leaving an unconventional touch to the universal technique, allowing for the rent to linger or, sometimes, even be reduced into the flash of an instant.\"\n"
+"\"It is somewhat of a point of pride for those who walk the Way of the Blade, meaning that it is also a frequent point of contention in the field. Fuhu, it is reminiscent of the days I used to engage in discourse of comparable belligerence with the other Maestros.\"\x1b[0m\n"
+
+ "\n \x1b[38;2;139;69;19mDihui Star's Blade\x1b[0m\n"
+           " - Max Stack: 70\n"
+            " - Total sum of Bladetrail \x1b[0;31mBladetrail [Afterimage]\x1b[0m Stacks inflicted by this unit\n"
+            " - Can gain up to 25 Stack per turn\n"
+
+"\n\x1b[1;30mEtch a mark into the earth. Such is the purpose this blade was made to serve."
+"Into this sword was poured the light of a star, so that something may be left behind in this land.\x1b[0m\n");
+
+
+        printf("\n 6. Afterimage Reverberation\n At sum of gained \x1b[0;33mPoise\x1b[0m at 10+, gain the following effects:\n"
+               " Deal +1%% damage on Critical Hit using Base Attack Skills for every 1 surplus \x1b[0;33mPoise\x1b[0m past 20 \x1b[0;33mPoise\x1b[0m on self (Max 10%%)\n"
+               "On Crit using Base Attack Skills, inflict 1 \x1b[0;31mBladetrail [Afterimage]\x1b[0m\n"
+
+                "\n \x1b[0;31mBladetrail [Afterimage]\x1b[0m"
+           " - Max Stack: 100\n"
+            " - Take +1%% damage from Skills for every 10 Stack\n"
+              
+               "\n\x1b[1;30m\"The Way of the Blade, huh? Yeah, sticking to a single path like a one-track-minded dumbass'll eventually get ya to cut stuff like space too. Oh, but don't flatter yourself—it just makes the split space shimmer for a bit like in the heat haze. Give it some time, and the cut closes like it was never even there in the first place.\"\x1b[0m\n");
+                printf("\n 6. Shin (心) - Dihui Star [地慧星]\n Gained by Certain Skill:\n"
+              " - Gain Min & Max Speed +2\n"
+" - Upon using a Base Attack Skill, gain 2 \x1b[0;33mPoise\x1b[0m Stack and +1 \x1b[0;33mPoise\x1b[0m Count\n"
+" - This unit's Base Attack Skills deal +10% damage on Critical Hit\n"
+" - Take -20% damage from Unopposed Attacks and \x1b[38;2;139;69;19mUnbreakable Coin\x1b[0ms\n");
       } else if (targetIndex == 99) {
         // Taunt
         printf("\"Once it is done... I will take \x1b[1;31mAraya\x1b[1;0m "
@@ -35639,6 +37795,13 @@ int main() {
 
       sleep(1);
 
+       if (isId(player.ID, "Blade of the House of Spiders Ryōshū") == 0) {
+        printf("\n%s: \"That Relic, those chains, the juvenile collection of toys, your life... I will find every last one of the things you hold dear and destroy them.\"\n",
+             player.name);
+
+        sleep(3);
+      }
+
       if (isId(player.ID, "Muga Ryōshū") == 0) {
 
         printf("\n%s: \"Ditched the ink and the family to play pretend with "
@@ -36081,7 +38244,7 @@ int main() {
             player.PlusCoinPowerBoost[0] - player.PlusCoinPowerDrop[0];
       } else {
         PCoinBoost1 =
-            player.MinusCoinPowerDrop[0] - player.PlusCoinPowerBoost[0];
+            player.MinusCoinPowerDrop[0] - player.MinusCoinPowerBoost[0];
       }
 
       int PCoinBoost2 = 0;
@@ -36090,7 +38253,7 @@ int main() {
             player.PlusCoinPowerBoost[0] - player.PlusCoinPowerDrop[0];
       } else {
         PCoinBoost2 =
-            player.MinusCoinPowerDrop[0] - player.PlusCoinPowerBoost[0];
+            player.MinusCoinPowerDrop[0] - player.MinusCoinPowerBoost[0];
       }
 
       int PCoinBoost3 = 0;
@@ -36099,7 +38262,7 @@ int main() {
             player.PlusCoinPowerBoost[0] - player.PlusCoinPowerDrop[0];
       } else {
         PCoinBoost3 =
-            player.MinusCoinPowerDrop[0] - player.PlusCoinPowerBoost[0];
+            player.MinusCoinPowerDrop[0] - player.MinusCoinPowerBoost[0];
       }
 
       if (!IsplayerUnableToAct) {
@@ -36291,7 +38454,7 @@ int main() {
               player.PlusCoinPowerBoost[0] - player.PlusCoinPowerDrop[0];
         } else {
           PCoinBoostDef =
-              player.MinusCoinPowerDrop[0] - player.PlusCoinPowerBoost[0];
+              player.MinusCoinPowerDrop[0] - player.MinusCoinPowerBoost[0];
         }
 
         printf("\n");
@@ -36599,16 +38762,19 @@ int main() {
 
               // เมื่อ Guard ชนะ จะไม่เกิดการ attackPhase ปกติ (เพราะเป็นสกิลป้องกัน)
             } else {
+            int pEffUnbreak = clash.playerskillUsed->Unbreakable +
+                                clash.playerskillUsed->UnbreakableUp[0];
+              if (pEffUnbreak > clash.playerskillUsed->Coins)
+                pEffUnbreak = clash.playerskillUsed->Coins;
+              int pFinalCoins = (pEffUnbreak > 0)
+                                    ? ((clash.playerCoins > pEffUnbreak) ? clash.playerCoins : pEffUnbreak)
+                                    : clash.playerCoins;
+
               attackPhase(&player, clash.playerskillUsed,
                           clash.playerTempOffense, clash.playerTempDefense,
                           &enemy, clash.enemyskillUsed, clash.enemyTempOffense,
                           clash.enemyTempDefense,
-                          (clash.playerskillUsed->Unbreakable > 0)
-                              ? ((clash.playerCoins >
-                                  clash.playerskillUsed->Unbreakable)
-                                     ? clash.playerCoins
-                                     : clash.playerskillUsed->Unbreakable)
-                              : clash.playerCoins,
+                          pFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
                           clash.playerUnbreakableLost, clash.ClashCount);
             }
           } else if (clash.winner == 2) {
@@ -36630,16 +38796,20 @@ int main() {
 
               // เมื่อ Guard ชนะ จะไม่เกิดการ attackPhase ปกติ (เพราะเป็นสกิลป้องกัน)
             } else {
-              attackPhase(
-                  &enemy, clash.enemyskillUsed, clash.enemyTempOffense,
-                  clash.enemyTempDefense, &player, clash.playerskillUsed,
-                  clash.playerTempOffense, clash.playerTempDefense,
-                  (clash.enemyskillUsed->Unbreakable > 0)
-                      ? ((clash.enemyCoins > clash.enemyskillUsed->Unbreakable)
-                             ? clash.enemyCoins
-                             : clash.enemyskillUsed->Unbreakable)
-                      : clash.enemyCoins,
-                  clash.enemyUnbreakableLost, clash.ClashCount);
+                 int eEffUnbreak = clash.enemyskillUsed->Unbreakable +
+                                clash.enemyskillUsed->UnbreakableUp[0];
+              if (eEffUnbreak > clash.enemyskillUsed->Coins)
+                eEffUnbreak = clash.enemyskillUsed->Coins;
+              int eFinalCoins = (eEffUnbreak > 0)
+                                    ? ((clash.enemyCoins > eEffUnbreak) ? clash.enemyCoins : eEffUnbreak)
+                                    : clash.enemyCoins;
+
+              attackPhase(&enemy, clash.enemyskillUsed,
+                          clash.enemyTempOffense, clash.enemyTempDefense,
+                          &player, clash.playerskillUsed, clash.playerTempOffense,
+                          clash.playerTempDefense,
+                          eFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
+                          clash.enemyUnbreakableLost, clash.ClashCount);
             }
           }
         }
