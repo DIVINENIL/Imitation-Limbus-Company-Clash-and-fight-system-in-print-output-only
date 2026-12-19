@@ -849,6 +849,20 @@ int applyDamage(Character *attacker, Character *defender, int damage,
 
   // ---------------------- Anti death effect ----------------------
 
+    // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
+  if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+      ((defender->HP <= 0 && defender->skills[7].active == 0) ||
+       defender->skills[7].active == 1)) {
+    if (defender->skills[7].active == 0) {
+      printf("\n%s's 'Saikai [再会]' activated! HP does not drop below 1 for the turn (Once per Encounter)\n",
+             defender->name);
+      sleep(1);
+    }
+    defender->skills[7].active = 1;
+    if (defender->HP < 1)
+      defender->HP = 1;
+  }
+
   if (isId(defender->ID, "Don Quixote:The Manager of La Manchaland") == 0 &&
       defender->skills[3].active == 1 && defender->HP <= 0 && Type != NULL &&
       strcmp(Type, "Bleed") == 0)
@@ -2536,6 +2550,11 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
   if (attacker->HP <= 0 || defender->HP <= 0 || atk->UsedThisTurn)
     return;
 
+int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->OffenseLevelDown[0]);
+  int liveAtkDefense = atkTempDefense + (attacker->DefenseLevelUp[0] - attacker->DefenseLevelDown[0]);
+  int liveDefOffense = defTempOffense + (defender->OffenseLevelUp[0] - defender->OffenseLevelDown[0]);
+  int liveDefDefense = defTempDefense + (defender->DefenseLevelUp[0] - defender->DefenseLevelDown[0]);
+
   // printf("\n%s attacks %s with %s\n", attacker->name, defender->name,
   // atk->name);
 
@@ -2616,7 +2635,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
       printSkillStatsLine("Defense", defender, defSkill,
                           defSkill->Offense + defender->OffenseLevelUp[0] -
                               defender->OffenseLevelDown[0],
-                          defTempDefense, defSkill->Coins, -1, 1, 1);
+                          liveDefDefense, defSkill->Coins, -1, 1, 1);
 
       // 1. คำนวณพลังพื้นฐาน (Base + Level Bonus + Buff)
       DefenseBonus =
@@ -2628,7 +2647,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
            (defender->DefenseSkillPowerUp[0] -
             defender->DefenseSkillPowerDown[0]));
 
-      int defenseDiff = defTempDefense - atkTempOffense;
+      int defenseDiff = liveDefDefense - liveAtkOffense;
       if (defenseDiff > 0) {
         DefenseBonus += (defenseDiff / 3);
       }
@@ -3927,7 +3946,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
     printf("%s starts attack with %s: '%s'\n", attacker->name,
            getSkillTypeName(atk->skillType), atk->name);
-    printSkillStatsLine("Attack", attacker, atk, atkTempOffense, atkTempDefense,
+    printSkillStatsLine("Attack", attacker, atk, liveAtkOffense, liveAtkDefense,
                         atk->Coins, remainingCoins, 0, 0);
 
     if (atkEffUnbreak > 0 && atk->Coins != atkEffUnbreak) {
@@ -4199,7 +4218,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
         // Calculate offense difference modifier: (Off - Def) / (|Off - Def| +
         // 25) × 100
-        int offenseDiff = atkTempOffense - defTempDefense;
+        int offenseDiff = liveAtkOffense - liveDefDefense;
         int absOffenseDiff = abs(offenseDiff);
 
         float damageModifier = 0;
@@ -7162,7 +7181,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           int PowerUp = 0;
 
-          int defenseDiff = defTempDefense - atkTempOffense;
+          int defenseDiff = liveDefDefense - liveAtkOffense;
           if (defenseDiff > 0) {
             PowerUp += (defenseDiff / 3);
           }
@@ -7695,7 +7714,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             if (defender->Sinking[1] <= 0)
               defender->Sinking[1] = 0;
 
-            printf("\t Sanity -%d on enemy (%d) (Stack %d Count %d)", deal,
+            printf("\t Sanity -%d on enemy (%d) (Sinking Stack %d Count %d)", deal,
                    defender->Sanity, defender->Sinking[0],
                    defender->Sinking[1]);
 
@@ -7704,21 +7723,21 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
 
           } else { // No Sanity enemy
 
-            int deal = defender->Sinking[0] > 0 ? attacker->Sinking[0] : 1;;
+            int deal = defender->Sinking[0] > 0 ? attacker->Sinking[0] : 1;
 
             defender->Sinking[1] -= 1;
 
             if (defender->Sinking[1] <= 0)
               defender->Sinking[1] = 0;
 
-            deal = applyDamage(attacker, defender, deal, 0, "Sinking");
-            printf("\t Deal %d Sinking damage on enemy (Stack %d Count %d)",
-                   deal, defender->Sinking[0], defender->Sinking[1]);
+            int damage = applyDamage(attacker, defender, deal, 0, "Sinking");
+            printf("\t Deal %d Sinking damage on enemy (Sinking Stack %d Count %d)",
+                   damage, defender->Sinking[0], defender->Sinking[1]);
 
             if (defender->Sinking[1] <= 0)
               defender->Sinking[0] = 0;
 
-            totalDamage += deal;
+            totalDamage += damage;
           }
         }
 
@@ -7799,7 +7818,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
             attacker->skills[4].active += dGain;
             printf("\t [On Hit] Poise Stack +2 on self (%d)",
                    attacker->Poise[0]);
-            printf("\t [On Hit] Bladetrail [Afterimage] +(%d - Entanglement on self (%d) (Max 4)) on enemy (%d) and Dihui Star's Blade +%d (%d/70)",
+            printf("\t [On Hit] Bladetrail [Afterimage] +(2 + (%d - Entanglement on self (%d) (Max 4)) on enemy (%d) and Dihui Star's Blade +%d (%d/70)",
                    entAdd, attacker->skills[0].active, attacker->skills[9].active,
                    dGain, attacker->skills[3].active);
             if (IsCritical) {
@@ -14432,7 +14451,7 @@ void attackPhase(Character *attacker, SkillStats *atk, int atkTempOffense,
     printf("\n(%d bonus) Damage Multiplier: %.2f", bonus, atk->DmgMutiplier);
 
     printf("\n%s total damage dealt (Opponent's defense: %d): %d\n",
-           attacker->name, defTempDefense, totalDamage);
+           attacker->name, liveDefDefense, totalDamage);
 
     //---------------- After Attack Buff ----------------------------
 
@@ -16634,11 +16653,6 @@ SkillStats *getEffectiveSkill(Character *c, Character *c2,
     // ---------------- Blade of the House of Spiders Ryōshū ----------------
   if (isId(c->ID, "Blade of the House of Spiders Ryōshū") == 0) {
 
-    if (c->skills[16].active > 0 && chosenSkill->skillType == 0) {
-      *tempOffense -= c->skills[16].active;
-      chosenSkill->BasePowerBoost[0] += c->skills[16].active;
-    }
-
       if (c->skills[14].active & 8) {
         chosenSkill->ClashPower[0] += 1; // Hong Lu death buff
         chosenSkill->DamageUp[0] += 10;
@@ -16655,7 +16669,7 @@ SkillStats *getEffectiveSkill(Character *c, Character *c2,
                c->name, c->Poise[0], c->Poise[1]);
         sleep(1);
       }
-      if (c->skills[8].active > 0 || c->skills[12].active == 1) { // Phantom Trace
+      if ((c->skills[8].active > 0 || c->skills[12].active == 1) && chosenSkill->skillType == 0) { // Phantom Trace
         c->skills[12].active = 0;
         chosenSkill->UnbreakableUp[0] = chosenSkill->Coins;
         chosenSkill->FinalPowerBoost[0] += 1;
@@ -16743,10 +16757,10 @@ SkillStats *getEffectiveSkill(Character *c, Character *c2,
     // Skill 3-2: Rend Space - Echoshear
     if (chosenSkill == &c->skills[5]) {
       chosenSkill->BasePowerBoost[0] -= c->Passive;
-      if (chosenSkill->Coins == chosenSkill->Unbreakable) {
-        chosenSkill->Unbreakable = 2 + c->Passive;
-      }
       chosenSkill->Coins = 2 + c->Passive;
+      if (c->skills[10].active) {
+        chosenSkill->UnbreakableUp[0] = chosenSkill->Coins;
+      }
       chosenSkill->DamageUp[0] += 100; // Atk Weight 3 vs 1 target = 2 excess -> +100%
       printf("\n%s's 'Rend Space - Echoshear [空間斬 - 殘]': loses 1 Base Power and gains 1 extra Coin 1 before using Coin 2 for every String Severance [絕緣] on self (%d; Base Power -%d, Coins %d), deals +100%% damage, and Final Coin gains +1 Coin Power (%d) for every Entanglement on self\n",
              c->name, c->Passive, c->Passive, chosenSkill->Coins, c->skills[0].active);
@@ -22521,10 +22535,7 @@ ClashResult ClashableCounter(Character *p1, SkillStats *s1,
 
     clearTurnSkillBuffs(counterUnit);
 
-    int cOff =
-            (counterUnit->OffenseLevelUp[0] - counterUnit->OffenseLevelDown[0]),
-        cDef =
-            (counterUnit->DefenseLevelUp[0] - counterUnit->DefenseLevelDown[0]);
+    int cOff = 0, cDef = 0;
 
     SkillStats *chosenSkill =
         getEffectiveSkill(counterUnit, AttackUnit, s1,
@@ -24061,6 +24072,11 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
 
   // --------------------- Clash Phase ----------------------
 
+  int liveP1Off = playerTempOffense + (p1->OffenseLevelUp[0] - p1->OffenseLevelDown[0]);
+  int liveP1Def = playerTempDefense + (p1->DefenseLevelUp[0] - p1->DefenseLevelDown[0]);
+  int liveP2Off = enemyTempOffense + (p2->OffenseLevelUp[0] - p2->OffenseLevelDown[0]);
+  int liveP2Def = enemyTempDefense + (p2->DefenseLevelUp[0] - p2->DefenseLevelDown[0]);
+
   applyClashStartPassives(p1, s1, p2, s2); // รันให้ฝั่งซ้าย
   applyClashStartPassives(p2, s2, p1, s1); // รันให้ฝั่งขวา
 
@@ -24086,7 +24102,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
            s1->BasePower + s1->BasePowerBoost[0] +
                (p1->BasePowerUp[0] - p1->BasePowerDown[0]),
            s1->CoinPower + s1->CoinPowerBoost[0] + PCoinBoost, s1->Coins,
-           playerTempOffense, playerTempDefense, s1Unbreak);
+           liveP1Off, liveP1Def, s1Unbreak);
   } else {
     printf("\nPlayer: '%s' | BasePower %d | CoinPower %d | Coins %d | Offense "
            "%d | "
@@ -24095,7 +24111,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
            s1->BasePower + s1->BasePowerBoost[0] +
                (p1->BasePowerUp[0] - p1->BasePowerDown[0]),
            s1->CoinPower + s1->CoinPowerBoost[0] + PCoinBoost, s1->Coins,
-           playerTempOffense, playerTempDefense);
+           liveP1Off, liveP1Def);
   }
 
   int ECoinBoost = 0;
@@ -24113,7 +24129,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         s2->BasePower + s2->BasePowerBoost[0] +
             (p2->BasePowerUp[0] - p2->BasePowerDown[0]),
         s2->CoinPower + s2->CoinPowerBoost[0] + ECoinBoost, s2->Coins,
-        enemyTempOffense, enemyTempDefense, s2Unbreak);
+        liveP2Off, liveP2Def, s2Unbreak);
   } else {
     printf(
         "Enemy: '%s' | BasePower %d | CoinPower %d | Coins %d | Offense %d | "
@@ -24122,7 +24138,7 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         s2->BasePower + s2->BasePowerBoost[0] +
             (p2->BasePowerUp[0] - p2->BasePowerDown[0]),
         s2->CoinPower + s2->CoinPowerBoost[0] + ECoinBoost, s2->Coins,
-        enemyTempOffense, enemyTempDefense);
+        liveP2Off, liveP2Def);
   }
 
   int playerCoins = s1->Coins;
@@ -24315,12 +24331,12 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
         if (i == playerCoins - 1) {
 
           if (s1->skillType == 4) { // เราใช้ท่าป้องกันที่ Clash ได้
-            bonus += (playerTempDefense - enemyTempOffense) / 3;
+            bonus += (liveP1Off - liveP2Off) / 3 / 3;
           } else if (s2->skillType ==
                      4) { // เราใช้ท่าโจมตีปกติ แต่ศัตรูใช้ท่าป้องกันที่ Clash ได้
-            bonus += (playerTempOffense - enemyTempDefense) / 3;
+            bonus += (liveP1Off - liveP2Def) / 3;
           } else { // โจมตีปกติ vs โจมตีปกติ
-            bonus += (playerTempOffense - enemyTempOffense) / 3;
+            bonus += (liveP1Off - liveP2Off) / 3;
           }
 
           if (bonus < 0)
@@ -24367,13 +24383,13 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
 
           if (s2->skillType == 4) {
             // ศัตรูใช้ท่าป้องกันที่ Clash ได้ (เขาป้องกัน vs เราโจมตี)
-            bonus += (enemyTempDefense - playerTempOffense) / 3;
+            bonus += (liveP2Def - liveP1Off) / 3;
           } else if (s1->skillType == 4) {
             // ศัตรูใช้ท่าโจมตีปกติ แต่เราใช้ท่าป้องกันที่ Clash ได้ (เขาโจมตี vs เราป้องกัน)
-            bonus += (enemyTempOffense - playerTempDefense) / 3;
+            bonus += (liveP2Off - liveP1Def) / 3;
           } else {
             // โจมตีปกติ vs โจมตีปกติ
-            bonus += (enemyTempOffense - playerTempOffense) / 3;
+            bonus += (liveP2Off - liveP1Off) / 3;
           }
 
           if (bonus < 0)
@@ -24452,19 +24468,19 @@ ClashResult clashPhase(Character *p1, SkillStats *s1, int playerTempOffense,
       // winner's normal attack is resolved.
       if (playerCoins <= 0 && enemyCoins > 0) {
        
-       if (resolveOutisLavateinnClashLoss(p1, p2, s2, enemyTempOffense,
-                                       enemyTempDefense, clashCount)) cancelattack = 1;
+       if (resolveOutisLavateinnClashLoss(p1, p2, s2, liveP2Off,
+                                       liveP2Def, clashCount)) cancelattack = 1;
       } else if (enemyCoins <= 0 && playerCoins > 0) {
        
-       if  (resolveOutisLavateinnClashLoss(p2, p1, s1, playerTempOffense,
-                                       playerTempDefense, clashCount)) cancelattack = 1;
+       if  (resolveOutisLavateinnClashLoss(p2, p1, s1, liveP1Off,
+                                       liveP1Def, clashCount)) cancelattack = 1;
       }
 
       if (enemyCoins <= 0) {
 
         ClashResult counterResult = ClashableCounter(
-            p1, s1, playerTempOffense, playerTempDefense, playerCoins, p2, s2,
-            enemyTempOffense, enemyTempDefense, enemyCoins, fullPlayer,
+            p1, s1, liveP1Off, liveP1Def, playerCoins, p2, s2,
+            liveP2Off, liveP2Def, enemyCoins, fullPlayer,
             playerUnbreakableLost, enemyUnbreakableLost);
 
         // ถ้า winner ไม่เป็น 0 แสดงว่ามีการ Counter เกิดขึ้นจริงๆ
@@ -24571,19 +24587,19 @@ if (s2Unbreak > 0 && enemyUnbreakableLost < s2Unbreak &&
       // winner's normal attack is resolved.
       if (playerCoins <= 0 && enemyCoins > 0) {
         
-       if (resolveOutisLavateinnClashLoss(p1, p2, s2, enemyTempOffense,
-                                       enemyTempDefense, clashCount)) cancelattack = 1;
+       if (resolveOutisLavateinnClashLoss(p1, p2, s2, liveP2Off,
+                                       liveP2Def, clashCount)) cancelattack = 1;
       } else if (enemyCoins <= 0 && playerCoins > 0) {
         
-        if (resolveOutisLavateinnClashLoss(p2, p1, s1, playerTempOffense,
-                                       playerTempDefense, clashCount)) cancelattack = 1;
+        if (resolveOutisLavateinnClashLoss(p2, p1, s1, liveP1Off,
+                                       liveP1Def, clashCount)) cancelattack = 1;
       }
 
       if (playerCoins <= 0) {
 
         ClashResult counterResult = ClashableCounter(
-            p2, s2, enemyTempOffense, enemyTempDefense, enemyCoins, p1, s1,
-            playerTempOffense, playerTempDefense, playerCoins, fullPlayer,
+            p2, s2, liveP2Off, liveP2Def, enemyCoins, p1, s1,
+            liveP1Off, liveP1Def, playerCoins, fullPlayer,
             enemyUnbreakableLost, playerUnbreakableLost);
 
         // ถ้า winner ไม่เป็น 0 แสดงว่ามีการ Counter เกิดขึ้นจริงๆ
@@ -24692,10 +24708,10 @@ if (s1Unbreak > 0 && playerUnbreakableLost < s1Unbreak &&
   result.enemyskillUsed = s2;
   result.playerUnbreakableLost = playerUnbreakableLost;
   result.enemyUnbreakableLost = enemyUnbreakableLost;
-  result.playerTempOffense = playerTempOffense;
-  result.enemyTempOffense = enemyTempOffense;
-  result.playerTempDefense = playerTempDefense;
-  result.enemyTempDefense = enemyTempDefense;
+  result.playerTempOffense = liveP1Off;
+  result.enemyTempOffense = liveP2Off;
+  result.playerTempDefense = liveP1Def;
+  result.enemyTempDefense = liveP2Def;
   result.ClashCount = clashCount;
   result.playerFinalPower = playerTotal;
   result.enemyFinalPower = enemyTotal;
@@ -26686,16 +26702,17 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
              ally.name, ally.HP, ally.MAX_HP, bestSkill->name);
       sleep(1);
 
-      int allyOff = bestSkill->Offense + ally.OffenseLevelUp[0] - ally.OffenseLevelDown[0];
-      int allyDef = bestSkill->Defense + ally.DefenseLevelUp[0] - ally.DefenseLevelDown[0];
-      int targetOff = targetSkill != NULL
-                          ? (c2->OffenseLevelUp[0] - c2->OffenseLevelDown[0]) +
-                                targetSkill->Offense
-                          : 0;
-      int targetDef = targetSkill != NULL
-                          ? (c2->DefenseLevelUp[0] - c2->DefenseLevelDown[0]) +
-                                targetSkill->Defense
-                          : 0;
+      int allyOff = bestSkill->Offense;
+      int allyDef = bestSkill->Defense;
+      SkillStats *tRef = (targetSkill != NULL)
+                             ? targetSkill
+                             : (c2->numSkills > 0
+                                    ? &c2->skills[0]
+                                    : (c2->numDefenseSkills > 0
+                                           ? &c2->defenseSkill[0]
+                                           : NULL));
+      int targetOff = (tRef != NULL) ? tRef->Offense : 0;
+      int targetDef = (tRef != NULL) ? tRef->Defense : 0;
 
       executeCombatStartAttack(&ally, bestSkill, allyOff, allyDef, c2,
                                targetSkill, targetOff, targetDef, fullPlayer);
@@ -26720,20 +26737,22 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
 
         if (c->skills[16].active < 4) {
           c->skills[16].active++;
+     for (int k = 0; k < c->numSkills; k++) {
+                if (c->skills[k].skillType == 0) {
+      c->skills[k].Offense--;
+      c->skills[k].BasePower++;
+    }
+              }
           printf("\n%s loses 1 Offense Level and gains +1 Base Power for this unit's Attacks (%d; 4 times per encounter)\n",
                  c->name, c->skills[16].active);
         }
 
-        int slayOff = c->skills[1].Offense + c->OffenseLevelUp[0] -
-                      c->OffenseLevelDown[0] - c->skills[16].active;
-        int slayDef = c->skills[1].Defense + c->DefenseLevelUp[0] -
-                      c->DefenseLevelDown[0];
-        int allyCurDef = ally.DefenseLevelUp[0] - ally.DefenseLevelDown[0];
+        int slayOff = c->skills[1].Offense;
+        int slayDef = c->skills[1].Defense;
+        int allyCurDef = 0;
 
-        c->skills[1].BasePowerBoost[0] += c->skills[16].active;
-        attackPhase(c, &c->skills[1], slayOff, slayDef, &ally, NULL, 0,
-                    allyCurDef, c->skills[1].Coins, 0, 0);
-        c->skills[1].BasePowerBoost[0] -= c->skills[16].active;
+        attackPhase(c, &c->skills[1], slayOff, slayDef, &ally, NULL,
+            bestSkill->Offense, bestSkill->Defense, c->skills[1].Coins, 0, 0);
         c->skills[10].DmgMutiplier = ally.HP;
       }
 
@@ -26799,16 +26818,17 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
       printf("\nThis %s's Skills does not trigger Defense Skills\n", c->name);
       sleep(1);
 
-      int itOff = c->skills[3].Offense + c->OffenseLevelUp[0] - c->OffenseLevelDown[0];
-      int itDef = c->skills[3].Defense + c->DefenseLevelUp[0] - c->DefenseLevelDown[0];
-      int targetOff = targetSkill != NULL
-                          ? (c2->OffenseLevelUp[0] - c2->OffenseLevelDown[0]) +
-                                targetSkill->Offense
-                          : 0;
-      int targetDef = targetSkill != NULL
-                          ? (c2->DefenseLevelUp[0] - c2->DefenseLevelDown[0]) +
-                                targetSkill->Defense
-                          : 0;
+      int itOff = c->skills[3].Offense;
+      int itDef = c->skills[3].Defense;
+      SkillStats *tRef = (targetSkill != NULL)
+                             ? targetSkill
+                             : (c2->numSkills > 0
+                                    ? &c2->skills[0]
+                                    : (c2->numDefenseSkills > 0
+                                           ? &c2->defenseSkill[0]
+                                           : NULL));
+      int targetOff = (tRef != NULL) ? tRef->Offense : 0;
+      int targetDef = (tRef != NULL) ? tRef->Defense : 0;
 
       getEffectiveSkill(c, c2, targetSkill, &c->skills[3], &itOff, &itDef);
       attackPhase(c, &c->skills[3], itOff, itDef, c2, NULL, targetOff,
@@ -26902,16 +26922,11 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
       (c->skills[1].active) == 0 && c->HP > 0 && c2->HP > 0) {
     printf("\n%s is at 0 Rising Fever, use 'Time to Unpack!'\n", c->name);
     sleep(1);
-    int attackOffense = c->skills[6].Offense;
-    int attackDefense = c->skills[6].Defense;
-    int targetOffense = targetSkill != NULL
-                            ? c2->OffenseLevelUp[0] - c2->OffenseLevelDown[0] +
-                                  targetSkill->Offense
-                            : 0;
-    int targetDefense = targetSkill != NULL
-                            ? c2->DefenseLevelUp[0] - c2->DefenseLevelDown[0] +
-                                  targetSkill->Defense
-                            : 0;
+    int attackOffense = c->skills[6].Offense + (c->OffenseLevelUp[0] - c->OffenseLevelDown[0]);
+    int attackDefense = c->skills[6].Defense + (c->DefenseLevelUp[0] - c->DefenseLevelDown[0]);
+    int targetOffense = targetSkill != NULL ? targetSkill->Offense : 0;
+    int targetDefense = targetSkill != NULL ? targetSkill->Defense : 0;
+
     executeCombatStartAttack(c, &c->skills[6], attackOffense, attackDefense, c2,
                              targetSkill, targetOffense, targetDefense,
                              fullPlayer);
@@ -27283,10 +27298,15 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
       int currentAtkDef = *tempDefense + c->skills[8].Defense;
 
       // ดึงค่าฝั่งศัตรูมาอ้างอิง (c2 คือเป้าหมาย, targetSkill คือสกิลที่ศัตรูกำลังจะใช้)
-      int targetOff = (c2->OffenseLevelUp[0] - c2->OffenseLevelDown[0]) +
-                      targetSkill->Offense;
-      int targetDef = (c2->DefenseLevelUp[0] - c2->DefenseLevelDown[0]) +
-                      targetSkill->Defense;
+      SkillStats *tRef = (targetSkill != NULL)
+                             ? targetSkill
+                             : (c2->numSkills > 0
+                                    ? &c2->skills[0]
+                                    : (c2->numDefenseSkills > 0
+                                           ? &c2->defenseSkill[0]
+                                           : NULL));
+      int targetOff = (tRef != NULL) ? tRef->Offense : 0;
+      int targetDef = (tRef != NULL) ? tRef->Defense : 0;
 
       // สั่งโจมตีฟรีทันที; Clashable Guard/Counter สามารถเข้าปะทะไม่ได้
       attackPhase(c, &c->skills[8], currentAtkOff, currentAtkDef,
@@ -29882,7 +29902,8 @@ void handleBeforeFight(Character *player, Character *enemy,
 // handleTurnEnd — shared turn-end logic for all battle loops
 // ----------------------------------------------------------------
 void handleTurnEnd(Character *player, Character *enemy,
-                   SkillStats *playerSkillUsed, SkillStats *enemySkillUsed) {
+                   SkillStats *playerSkillUsed, SkillStats *enemySkillUsed,
+                   int enemyTempOff, int enemyTempDef) {
 
   // ----------------------------- Turn End ------------------------------
 
@@ -29912,12 +29933,25 @@ void handleTurnEnd(Character *player, Character *enemy,
       sleep(1);
       player->skills[13].active += 5;
 
-      int scOff = player->skills[6].Offense + player->OffenseLevelUp[0] -
-                  player->OffenseLevelDown[0];
-      int scDef = player->skills[6].Defense + player->DefenseLevelUp[0] -
-                  player->DefenseLevelDown[0];
-      int eOff = enemy->OffenseLevelUp[0] - enemy->OffenseLevelDown[0];
-      int eDef = enemy->DefenseLevelUp[0] - enemy->DefenseLevelDown[0];
+      int scOff = player->skills[6].Offense + player->skills[6].OffenseBoost[0];
+      int scDef = player->skills[6].Defense + player->skills[6].DefenseBoost[0];
+SkillStats *eRef = (enemySkillUsed != NULL)
+                             ? enemySkillUsed
+                             : (enemy->numSkills > 0
+                                    ? &enemy->skills[0]
+                                    : (enemy->numDefenseSkills > 0
+                                           ? &enemy->defenseSkill[0]
+                                           : NULL));
+      int eOff = (enemySkillUsed != NULL) ? enemyTempOff
+                                          : ((eRef != NULL) ? eRef->Offense : 0);
+      int eDef = (enemySkillUsed != NULL) ? enemyTempDef
+                                          : ((eRef != NULL) ? eRef->Defense : 0);
+
+      // (เสริม) ถ้าศัตรูใช้ Evade ที่มี Offense = 0 ให้ดึง Offense จากสกิลโจมตีแรกแทน
+      if (enemySkillUsed != NULL && enemySkillUsed->skillType == 2 &&
+          eOff == 0 && enemy->numSkills > 0) {
+        eOff = enemy->skills[0].Offense;
+      }
 
       getEffectiveSkill(player, enemy, NULL, &player->skills[6], &scOff, &scDef);
       attackPhase(player, &player->skills[6], scOff, scDef, enemy, NULL, eOff,
@@ -31737,20 +31771,6 @@ void handleTurnEnd(Character *player, Character *enemy,
       player->HP = 1;
   }
 
-  // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
-  if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
-      ((player->HP <= 0 && player->skills[7].active == 0) ||
-       player->skills[7].active == 1)) {
-    if (player->skills[7].active == 0) {
-      printf("\n%s's 'Saikai [再会]' activated! HP does not drop below 1 for the turn (Once per Encounter)\n",
-             player->name);
-      sleep(1);
-    }
-    player->skills[7].active = 1;
-    if (player->HP < 1)
-      player->HP = 1;
-  }
-
   // Erlking Heathcliff Faded promise for wild hunt
   if (isId(enemy->ID, "Erlking Heathcliff") == 0 &&
       isId(player->ID, "Heathcliff:Wild Hunt") == 0 &&
@@ -31780,6 +31800,14 @@ void handleTurnEnd(Character *player, Character *enemy,
 
     player->skills[3].active--;
 
+    if (player->HP < 1)
+      player->HP = 1;
+  }
+
+    // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
+  if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+      (player->skills[7].active == 1)) {
+    player->skills[7].active = 2;
     if (player->HP < 1)
       player->HP = 1;
   }
@@ -33320,11 +33348,11 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
     printf("\n--- Turn End ---\n");
 
     if (EffectOrderFirst == 0) {
-      handleTurnEnd(player, &enemy, playerSkillEffective, enemySkillEffective);
-      handleTurnEnd(&enemy, player, enemySkillEffective, playerSkillEffective);
+      handleTurnEnd(player, &enemy, playerSkillEffective, enemySkillEffective, enemyTempOffense, enemyTempDefense);
+      handleTurnEnd(&enemy, player, enemySkillEffective, playerSkillEffective, playerTempOffense, playerTempDefense);
     } else {
-      handleTurnEnd(&enemy, player, enemySkillEffective, playerSkillEffective);
-      handleTurnEnd(player, &enemy, playerSkillEffective, enemySkillEffective);
+      handleTurnEnd(&enemy, player, enemySkillEffective, playerSkillEffective, playerTempOffense, playerTempDefense);
+      handleTurnEnd(player, &enemy, playerSkillEffective, enemySkillEffective, enemyTempOffense, enemyTempDefense);
     }
 
     // หมุน Effect [1] -> [0] และรีเซ็ตบัฟสกิลหลังจากทั้งสองฝั่งรัน Turn End เสร็จแล้ว
@@ -34114,7 +34142,7 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
 
               attackPhase(player, clash.playerskillUsed,
                           clash.playerTempOffense, clash.playerTempDefense,
-                          &enemy, clash.enemyskillUsed, clash.enemyTempOffense,
+                          boss, clash.enemyskillUsed, clash.enemyTempOffense,
                           clash.enemyTempDefense,
                           pFinalCoins, // <--- เอาไปใส่ตรงนี้แทนอันเดิม
                           clash.playerUnbreakableLost, clash.ClashCount);
@@ -34143,7 +34171,7 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
                                     ? ((clash.enemyCoins > eEffUnbreak) ? clash.enemyCoins : eEffUnbreak)
                                     : clash.enemyCoins;
 
-              attackPhase(&enemy, clash.enemyskillUsed,
+              attackPhase(boss, clash.enemyskillUsed,
                           clash.enemyTempOffense, clash.enemyTempDefense,
                           player, clash.playerskillUsed, clash.playerTempOffense,
                           clash.playerTempDefense,
@@ -34162,11 +34190,11 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
     printf("\n--- Turn End ---\n");
 
     if (EffectOrderFirst == 0) {
-      handleTurnEnd(player, boss, playerSkillEffective, enemySkillEffective);
-      handleTurnEnd(boss, player, enemySkillEffective, playerSkillEffective);
+      handleTurnEnd(player, boss, playerSkillEffective, enemySkillEffective, enemyTempOffense, enemyTempDefense);
+      handleTurnEnd(boss, player, enemySkillEffective, playerSkillEffective, playerTempOffense, playerTempDefense);
     } else {
-      handleTurnEnd(boss, player, enemySkillEffective, playerSkillEffective);
-      handleTurnEnd(player, boss, playerSkillEffective, enemySkillEffective);
+      handleTurnEnd(boss, player, enemySkillEffective, playerSkillEffective, playerTempOffense, playerTempDefense);
+      handleTurnEnd(player, boss, playerSkillEffective, enemySkillEffective, enemyTempOffense, enemyTempDefense);
     }
 
     // หมุน Effect [1] -> [0] และรีเซ็ตบัฟสกิลหลังจากทั้งสองฝั่งรัน Turn End เสร็จแล้ว
@@ -38154,12 +38182,6 @@ printf(
 
       int playerTempOffense = 0, playerTempDefense = 0;
       int enemyTempOffense = 0, enemyTempDefense = 0;
-      playerTempOffense +=
-          (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]);
-      playerTempDefense +=
-          (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]);
-      enemyTempOffense += (enemy.OffenseLevelUp[0] - enemy.OffenseLevelDown[0]);
-      enemyTempDefense += (enemy.DefenseLevelUp[0] - enemy.DefenseLevelDown[0]);
 
       int ECoinBoost = 0;
       if (enemySkillEffective->CoinPower >= 0) {
@@ -38825,14 +38847,14 @@ printf(
       // Turn-end effects by Speed.
       if (EffectOrderFirst == 0) {
         handleTurnEnd(&player, &enemy, playerSkillEffective,
-                      enemySkillEffective);
+                      enemySkillEffective, enemyTempOffense, enemyTempDefense);
         handleTurnEnd(&enemy, &player, enemySkillEffective,
-                      playerSkillEffective);
+                      playerSkillEffective, playerTempOffense, playerTempDefense);
       } else {
         handleTurnEnd(&enemy, &player, enemySkillEffective,
-                      playerSkillEffective);
+                      playerSkillEffective, playerTempOffense, playerTempDefense);
         handleTurnEnd(&player, &enemy, playerSkillEffective,
-                      enemySkillEffective);
+                      enemySkillEffective, enemyTempOffense, enemyTempDefense);
       }
 
       // หมุน Effect [1] -> [0] และรีเซ็ตบัฟสกิลหลังจากทั้งสองฝั่งรัน Turn End เสร็จแล้ว
