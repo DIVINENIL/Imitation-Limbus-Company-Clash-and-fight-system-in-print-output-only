@@ -3,6 +3,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 int isId(const char *characterID, const char *targetId) {
   if (characterID == NULL || targetId == NULL)
@@ -849,20 +852,6 @@ int applyDamage(Character *attacker, Character *defender, int damage,
 
   // ---------------------- Anti death effect ----------------------
 
-    // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
-  if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
-      ((defender->HP <= 0 && defender->skills[7].active == 0) ||
-       defender->skills[7].active == 1)) {
-    if (defender->skills[7].active == 0) {
-      printf("\n%s's 'Saikai [再会]' activated! HP does not drop below 1 for the turn (Once per Encounter)\n",
-             defender->name);
-      sleep(1);
-    }
-    defender->skills[7].active = 1;
-    if (defender->HP < 1)
-      defender->HP = 1;
-  }
-
   if (isId(defender->ID, "Don Quixote:The Manager of La Manchaland") == 0 &&
       defender->skills[3].active == 1 && defender->HP <= 0 && Type != NULL &&
       strcmp(Type, "Bleed") == 0)
@@ -915,6 +904,22 @@ int applyDamage(Character *attacker, Character *defender, int damage,
       sleep(1);
     }
   }
+
+
+      // Blade of the House of Spiders Ryōshū - Saikai Anti-Death
+  if (isId(defender->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+      ((defender->HP <= 0 && defender->skills[7].active == 0) ||
+       defender->skills[7].active == 1)) {
+    if (defender->skills[7].active == 0) {
+      printf("\n%s's 'Saikai [再会]' activated! HP does not drop below 1 for the turn (Once per Encounter)\n",
+             defender->name);
+      sleep(1);
+    }
+    defender->skills[7].active = 1;
+    if (defender->HP < 1)
+      defender->HP = 1;
+  }
+
 
   // Erlking Heathcliff Faded promise for wild hunt
   if (attacker != NULL && isId(attacker->ID, "Erlking Heathcliff") == 0 &&
@@ -7468,7 +7473,7 @@ int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->O
             inflictStatus(defender->Poise, 1, 0, 0, 99, 0, 99);
             defender->skills[13].active += 1;
             printf("\t [On Evade] Poise Stack +1 (%d) (3 times per turn)",
-                   defender->Poise[0], defender->defenseSkill[1].active);
+                   defender->Poise[0]);
           }
 
           if (isId(defender->ID,
@@ -14493,7 +14498,7 @@ int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->O
           if (attacker->skills[2].active < 9)
             attacker->skills[2].active++;
           attacker->skills[0].active = attacker->skills[1].active;
-          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to min (%d; Max 2 times per Encounter)\n",
+          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to %d\n",
                  attacker->name, attacker->skills[1].active,
                  attacker->skills[2].active, attacker->skills[0].active);
         }
@@ -25764,6 +25769,8 @@ void setupCharacters(Character *player, Character *enemy, int pIndex,
     player->defenseSkill[0] = (SkillStats){"Phantom Step [殘像步]", 4, 10, 1, 0, 2, 1, 0, 0, 0, 0, 2};
     player->defenseSkill[1].active = 0; // Phantom Step On Evade Poise counter (Max 3/turn)
     player->defenseSkill[2].active = 0; // Phantom Step Combat Start Poise Count flag (0/1)
+    player->defenseSkill[3].active = 0; // Bitmask ยูนิต House of Spiders ที่เคยเข้า Encounter (1=Rodion, 2=YiSang, 4=Outis, 8=HongLu, 16=Ryōshū)
+    player->defenseSkill[4].active = 0; // จำนวนครั้งที่เพิ่ม Entanglement Min/Max Cap จาก Saikai (Max 2)
 
     player->numDefenseSkills = 1; // <-- important
 
@@ -26694,6 +26701,28 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
           bestSkill = &ally.skills[i];
           break;
         }
+      }
+
+       c->defenseSkill[3].active |= allyBit; // นับ Nursefather ที่เพิ่งเข้า Encounter ครั้งแรก
+      int appearedCount = 0;
+      for (int bit = 0; bit < 5; bit++) {
+        if (c->defenseSkill[3].active & (1 << bit))
+          appearedCount++;
+      }
+      int targetBonus = appearedCount / 2;
+      if (targetBonus > 2)
+        targetBonus = 2;
+      int delta = targetBonus - c->defenseSkill[4].active;
+      if (delta > 0) {
+        c->defenseSkill[4].active = targetBonus;
+        c->skills[1].active += delta;
+        c->skills[2].active += delta;
+        if (c->skills[0].active < c->skills[1].active)
+          c->skills[0].active = c->skills[1].active;
+        printf("\n%s's Saikai [再会] (%d The House of Spiders Identities appeared): raises Entanglement Min & Max Stack cap by +%d (%d/%d; Entanglement %d)\n",
+               c->name, appearedCount, delta, c->skills[1].active,
+               c->skills[2].active, c->skills[0].active);
+        sleep(1);
       }
 
       printf("\n[Saikai] Summoned %s! (HP: %.0f / %.0f) attacks with '%s'!\n",
@@ -27670,9 +27699,31 @@ void handleTurnStart(Character *player, Character *enemy,
   if (isId(player->ID, "Blade of the House of Spiders Ryōshū") == 0) {
     if (player->skills[19].active == 0) {
       player->skills[19].active = 1;
+      player->defenseSkill[3].active |= 16; // นับ Ryōshū เข้า Encounter
       printf("\n%s enters the Encounter: 0 Entanglement, 0 String Severance [絕緣]\n",
              player->name);
       sleep(1);
+
+      int appearedCount = 0;
+      for (int bit = 0; bit < 5; bit++) {
+        if (player->defenseSkill[3].active & (1 << bit))
+          appearedCount++;
+      }
+      int targetBonus = appearedCount / 2;
+      if (targetBonus > 2)
+        targetBonus = 2;
+      int delta = targetBonus - player->defenseSkill[4].active;
+      if (delta > 0) {
+        player->defenseSkill[4].active = targetBonus;
+        player->skills[1].active += delta;
+        player->skills[2].active += delta;
+        if (player->skills[0].active < player->skills[1].active)
+          player->skills[0].active = player->skills[1].active;
+        printf("\n%s's Saikai [再会] (%d The House of Spiders Identities appeared): raises Entanglement Min & Max Stack cap by +%d (%d/%d; Entanglement %d)\n",
+               player->name, appearedCount, delta, player->skills[1].active,
+               player->skills[2].active, player->skills[0].active);
+        sleep(1);
+      }
     }
 
     player->skills[4].active = 0;         // Dihui Star's Blade gained this turn
@@ -34222,6 +34273,17 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
 }
 
 int main() {
+#ifdef _WIN32
+  if (!SetConsoleCP(CP_UTF8)) {
+    fprintf(stderr, "Warning: could not set console input to UTF-8 (error %lu).\n",
+            (unsigned long)GetLastError());
+  }
+  if (!SetConsoleOutputCP(CP_UTF8)) {
+    fprintf(stderr,
+            "Warning: could not set console output to UTF-8 (error %lu).\n",
+            (unsigned long)GetLastError());
+  }
+#endif
   srand(time(NULL));
 
   // --- ส่วนของ Identity ---
@@ -36111,6 +36173,8 @@ printf(
                " - When reach 0 Count, loses all Stack too\n");
         printf("\n 4. Saikai [再会]\n"
             " Upon entering the Encounter for the first time, gain 0 \x1b[0;33mEntanglement\x1b[0m and 0 \x1b[0;33mString Severance [絕緣]\x1b[0m\n\n"
+
+            " Upon any ally or this unit entering the Encounter for the first time, for every 2 The House of Spiders Identities in the appeared (including this unit), raise \x1b[0;33mEntanglement\x1b[0m's Min & Max Stack cap by 1 (Max 2)\n"
 
             " When this unit takes damage that brings its HP down to 0, this unit's HP does not drop below 1 for the turn (Once per Encounter)\n\n"
 
