@@ -3,9 +3,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 
 int isId(const char *characterID, const char *targetId) {
   if (characterID == NULL || targetId == NULL)
@@ -7471,7 +7468,7 @@ int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->O
             inflictStatus(defender->Poise, 1, 0, 0, 99, 0, 99);
             defender->skills[13].active += 1;
             printf("\t [On Evade] Poise Stack +1 (%d) (3 times per turn)",
-                   defender->Poise[0]);
+                   defender->Poise[0], defender->defenseSkill[1].active);
           }
 
           if (isId(defender->ID,
@@ -34227,17 +34224,6 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
 }
 
 int main() {
-#ifdef _WIN32
-  if (!SetConsoleCP(CP_UTF8)) {
-    fprintf(stderr, "Warning: could not set console input to UTF-8 (error %lu).\n",
-            (unsigned long)GetLastError());
-  }
-  if (!SetConsoleOutputCP(CP_UTF8)) {
-    fprintf(stderr,
-            "Warning: could not set console output to UTF-8 (error %lu).\n",
-            (unsigned long)GetLastError());
-  }
-#endif
   srand(time(NULL));
 
   // --- ส่วนของ Identity ---
