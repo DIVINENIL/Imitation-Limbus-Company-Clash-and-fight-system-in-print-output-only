@@ -7764,8 +7764,6 @@ int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->O
         // Afterimage Reverberation: On Crit using Base Attack Skills -> +1 Bladetrail
         if (isId(attacker->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
             attacker->skills[13].active >= 10 &&
-            (atk == &attacker->skills[0] || atk == &attacker->skills[2] ||
-             atk == &attacker->skills[4] || atk == &attacker->skills[5]) &&
             IsCritical && !Evaded) {
           attacker->skills[9].active += 1;
           if (attacker->skills[9].active > 100)
