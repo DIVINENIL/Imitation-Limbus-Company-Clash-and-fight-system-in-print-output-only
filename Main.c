@@ -14493,7 +14493,7 @@ int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->O
           if (attacker->skills[2].active < 9)
             attacker->skills[2].active++;
           attacker->skills[0].active = attacker->skills[1].active;
-          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to %d\n",
+          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to min (%d; Max 2 times per Encounter)\n",
                  attacker->name, attacker->skills[1].active,
                  attacker->skills[2].active, attacker->skills[0].active);
         }
