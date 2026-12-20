@@ -36204,7 +36204,7 @@ printf(
               " - Gain Min & Max Speed +2\n"
 " - Upon using a Base Attack Skill, gain 2 \x1b[0;33mPoise\x1b[0m Stack and +1 \x1b[0;33mPoise\x1b[0m Count\n"
 " - This unit's Base Attack Skills deal +10%% damage on Critical Hit\n"
-" - Take -20% damage from Unopposed Attacks and \x1b[38;2;139;69;19mUnbreakable Coin\x1b[0ms\n");
+" - Take -20%% damage from Unopposed Attacks and \x1b[38;2;139;69;19mUnbreakable Coin\x1b[0ms\n");
       } else if (targetIndex == 99) {
         // Taunt
         printf("\"Once it is done... I will take \x1b[1;31mAraya\x1b[1;0m "
