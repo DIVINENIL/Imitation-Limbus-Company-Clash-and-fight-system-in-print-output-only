@@ -36163,7 +36163,7 @@ printf(
 
           "\n \x1b[0;31mPhantom Trace\x1b[0m\n"
            " - Max Stack: 1\n"
-            " - Take +5% damage from Blade of the House of Spiders Ryōshū's Base Attack Skills\n"
+            " - Take +5%% damage from Blade of the House of Spiders Ryōshū's Base Attack Skills\n"
 
 "\n\x1b[1;30mA phantom trace (殘影) is not simply a faint shade left in passing. It is the shadow of times past, cruelly drawn across bygone days.\x1b[0m\n");
         printf("\n 5. Dihui Star [地慧星]\n At 50+ \x1b[38;2;139;69;19mDihui Star's Blade\x1b[0m, activate \"Rend Space - String Connection\" against a random enemy at the very end of that turn (Once per Encounter)\n"
@@ -36203,7 +36203,7 @@ printf(
                 printf("\n 6. Shin (心) - Dihui Star [地慧星]\n Gained by Certain Skill:\n"
               " - Gain Min & Max Speed +2\n"
 " - Upon using a Base Attack Skill, gain 2 \x1b[0;33mPoise\x1b[0m Stack and +1 \x1b[0;33mPoise\x1b[0m Count\n"
-" - This unit's Base Attack Skills deal +10% damage on Critical Hit\n"
+" - This unit's Base Attack Skills deal +10%% damage on Critical Hit\n"
 " - Take -20% damage from Unopposed Attacks and \x1b[38;2;139;69;19mUnbreakable Coin\x1b[0ms\n");
       } else if (targetIndex == 99) {
         // Taunt
