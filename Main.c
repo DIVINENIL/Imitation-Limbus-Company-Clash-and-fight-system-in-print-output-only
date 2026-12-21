@@ -14498,7 +14498,7 @@ int liveAtkOffense = atkTempOffense + (attacker->OffenseLevelUp[0] - attacker->O
           if (attacker->skills[2].active < 9)
             attacker->skills[2].active++;
           attacker->skills[0].active = attacker->skills[1].active;
-          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to %d\n",
+          printf("\n%s raises Entanglement Min/Max Cap (%d/%d) and resets Entanglement to min (%d; 2 times per encounter)\n",
                  attacker->name, attacker->skills[1].active,
                  attacker->skills[2].active, attacker->skills[0].active);
         }
@@ -16665,7 +16665,7 @@ SkillStats *getEffectiveSkill(Character *c, Character *c2,
           "\n - Base Attack Skills gain Clash Power +1 and deal +10%% damage\n",
           c->name);
       }
-      if (c->skills[5].active == 1 && (chosenSkill->skillType == 0 || targetSkill->skillType == 0)) { // Shin - Dihui Star
+      if (c->skills[5].active == 1 && chosenSkill != NULL && (chosenSkill->skillType == 0 || targetSkill->skillType == 0)) { // Shin - Dihui Star
         inflictStatus(c->Poise, 2, 1, 0, 99, 0, 99);
         c->skills[13].active += 2;
         printf("\n%s has 'Shin (心) - Dihui Star [地慧星]', gains +2 Poise Stack (%d) and +1 Poise Count (%d)\n",
