@@ -26830,7 +26830,7 @@ void handleCombatStart(Character *c, Character *c2, SkillStats **chosenSkillRef,
 
     // 3. Spacetime Afterimage Collapse [Combat Start]: Inevitable Termination before Base Attack Skill
     if (c->skills[8].active > 0 &&
-        chosenSkill->skillType == 0 && c->skills[10].active == 0 && c->HP > 0 && c2->HP > 0) {
+        chosenSkill->skillType == 0 && c->skills[10].active == 0 && c->HP > 0 && c2->HP > 0 && !isPanicked(c) && !isStaggered(c)) {
            // Convert Base Skill before Inevitable Termination
         chosenSkill->UnbreakableUp[0] = chosenSkill->Coins;
         chosenSkill->FinalPowerBoost[0] += 1;
@@ -32624,12 +32624,12 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
 
   SkillStats *playerSkillEffective = NULL;
 
-  /*
+  /**/
   player->MAX_HP = 3000;
   player->HP = 3000;
   enemy.MAX_HP = 3000;
   enemy.HP = 3000;
-  */
+
 
   while (player->HP > 0 && enemy.HP > 0) {
 
@@ -36174,17 +36174,17 @@ printf(
         printf("\n 4. Saikai [再会]\n"
             " Upon entering the Encounter for the first time, gain 0 \x1b[0;33mEntanglement\x1b[0m and 0 \x1b[0;33mString Severance [絕緣]\x1b[0m\n\n"
 
-            " Upon any ally or this unit entering the Encounter for the first time, for every 2 The House of Spiders Identities in the appeared (including this unit), raise \x1b[0;33mEntanglement\x1b[0m's Min & Max Stack cap by 1 (Max 2)\n"
+            " Upon any ally or this unit entering the Encounter for the first time, for every 2 The House of Spiders Identities in the appeared (including this unit), raise \x1b[0;33mEntanglement\x1b[0m's Min & Max Stack cap by 1 (Max 2)\n\n"
 
             " When this unit takes damage that brings its HP down to 0, this unit's HP does not drop below 1 for the turn (Once per Encounter)\n\n"
 
            " This Identity only counts as an \"Identity that applies \x1b[0;31mBurn\x1b[0m, \x1b[0;31mBleed\x1b[0m, and \x1b[0;33mPoise\x1b[0m\"\n"
 
-            "\n\x1b[1;30m'The things I dread seeing again always come back. The things I ache to see again never do.'"
+            "\n\x1b[1;30m'The things I dread seeing again always come back. The things I ache to see again never do.'\n"
 "'That is why I must steel my heart cold in the moment of reunion.'\x1b[0m\n"
 
-           "\n If this unit equipped Defense Skill at 20+ Poise:\n"
-           " - Combat Start: Consumes 20 Poise to summon \"The House of Spiders Nursefather\" ally randomly from the following 4 Identities:\n"
+           "\n If this unit equipped Defense Skill at 20+ \x1b[0;33mPoise\x1b[0m Stack:\n"
+           " - Combat Start: Consumes 20 \x1b[0;33mPoise\x1b[0m Stack to summon \"The House of Spiders Nursefather\" ally randomly from the following 4 Identities:\n"
            " · The House of Spiders: The Thumb Nursefather Rodion\n"
            " · The House of Spiders: The Index Nursefather Yi Sang\n"
            " · The House of Spiders: The Middle Nursefather Outis\n"
@@ -36211,7 +36211,7 @@ printf(
           "\n\x1b[1;30mAnd so, let it be cut and severed. Even if it strays from what it must be.\x1b[0m\n");
         printf("\n 4. Spacetime Afterimage Collapse\n"
           " Turn Start: Inflict \x1b[0;31mPhantom Trace\x1b[0m on all enemy at 60%% chance\n"
-          " - Inflict \x1b[0;31mPhantom Trace\x1b[0m at +10%% chance for every defeated The House of Spiders allied Identities (Max 40%%)\n"
+          " - Inflict \x1b[0;31mPhantom Trace\x1b[0m +10%% more chance for every defeated The House of Spiders allied Identities (Max 40%%)\n"
           " - Combat Start: If an enemy that has \x1b[0;31mPhantom Trace\x1b[0m is the main target of this unit's Base Attack Skills, use \"Inevitable Termination\" as an Unopposed Attack before using the said Base Attack Skill (Once per turn)\n"
 
           "\n\x1b[1;30m\"Oho... What an ingenious way to use the Dihui Star's Blade, the sword that always leaves a lingering something in its wake. Attacks that are impossible to avoid seem a bit cheap, but... hah! I've got to say, I like that sword\"\x1b[0m\n\n"
@@ -36253,9 +36253,9 @@ printf(
 "Into this sword was poured the light of a star, so that something may be left behind in this land.\x1b[0m\n");
 
 
-        printf("\n 6. Afterimage Reverberation\n At sum of gained \x1b[0;33mPoise\x1b[0m at 10+, gain the following effects:\n"
-               " Deal +1%% damage on Critical Hit using Base Attack Skills for every 1 surplus \x1b[0;33mPoise\x1b[0m past 20 \x1b[0;33mPoise\x1b[0m on self (Max 10%%)\n"
-               "On Crit using Base Attack Skills, inflict 1 \x1b[0;31mBladetrail [Afterimage]\x1b[0m\n"
+        printf("\n 6. Afterimage Reverberation\n At sum of gained \x1b[0;33mPoise\x1b[0m Stack at 10+, gain the following effects:\n"
+               " Deal +1%% damage on Critical Hit using Base Attack Skills for every 1 surplus \x1b[0;33mPoise\x1b[0m Stack past 20 \x1b[0;33mPoise\x1b[0m Stack on self (Max 10%%)\n"
+               " On Crit using Base Attack Skills, inflict 1 \x1b[0;31mBladetrail [Afterimage]\x1b[0m\n"
 
                 "\n \x1b[0;31mBladetrail [Afterimage]\x1b[0m"
            " - Max Stack: 100\n"
