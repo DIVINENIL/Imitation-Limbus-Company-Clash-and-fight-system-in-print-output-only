@@ -7,6 +7,32 @@
 #include <windows.h>
 #endif
 
+static int g_isPredicting = 0;
+
+static int sim_printf(const char *fmt, ...) {
+  if (g_isPredicting)
+    return 0;
+  va_list args;
+  va_start(args, fmt);
+  int ret = vprintf(fmt, args);
+  va_end(args);
+  return ret;
+}
+
+#undef printf
+#define printf(...) sim_printf(__VA_ARGS__)
+#define sleep(x)                                                               \
+  do {                                                                         \
+    if (!g_isPredicting)                                                       \
+      sleep(x);                                                                \
+  } while (0)
+#define usleep(x)                                                              \
+  do {                                                                         \
+    if (!g_isPredicting)                                                       \
+      usleep(x);                                                               \
+  } while (0)
+// ========================================================
+
 int isId(const char *characterID, const char *targetId) {
   if (characterID == NULL || targetId == NULL)
     return 1;
@@ -32529,7 +32555,8 @@ SkillStats *eRef = (enemySkillUsed != NULL)
 
       sleep(1);
 
-      if (strstr(player->name, "Ryoshu") != NULL) {
+      if (strstr(player->name, "Ryoshu") != NULL ||
+          strstr(player->name, "Ryōshū") != NULL) {
         printf("\n%s: \"But... Yoshihide\"\n", enemy->name);
       } else if (isId(player->ID, "Meursault:The Thumb") == 0) {
         printf("\n%s: \"But... Chacuihu\"\n", enemy->name);
@@ -32570,6 +32597,577 @@ SkillStats *eRef = (enemySkillUsed != NULL)
 
   // ---------------------------------------------------------------------------------------------------------------
 }
+
+
+
+
+// ================================================================
+// Clash Outcome Predictor (Limbus Company Style)
+// ================================================================
+#define CLASH_MAX_PWR 512
+#define CLASH_MAX_PAR 16
+
+typedef struct {
+  int basePower;
+  int coinPower;
+  int coins;
+  int clashBonus;
+  int headsChancePct;
+} EffectiveClashInfo;
+
+static SkillStats *remapSkillPtr(const Character *origOwner,
+                                 Character *cloneOwner,
+                                 const SkillStats *ptr) {
+  if (ptr == NULL || origOwner == NULL || cloneOwner == NULL)
+    return NULL;
+  if (ptr >= &origOwner->skills[0] && ptr < &origOwner->skills[MAX_SKILLS]) {
+    return &cloneOwner->skills[ptr - &origOwner->skills[0]];
+  }
+  if (ptr >= &origOwner->defenseSkill[0] &&
+      ptr < &origOwner->defenseSkill[MAX_SKILLS]) {
+    return &cloneOwner->defenseSkill[ptr - &origOwner->defenseSkill[0]];
+  }
+  return NULL;
+}
+
+static int getHeadsChancePct(const Character *c) {
+  if (c == NULL || c->hasSanity == 0)
+    return 50;
+  int headsChance = 50 + c->Sanity;
+  if (c->skills[4].name != NULL &&
+      strcmp(c->skills[4].name, "Impending Ruin") == 0 &&
+      c->skills[4].active > 0) {
+    headsChance -= 10;
+  }
+  if (headsChance < 5)
+    headsChance = 5;
+  if (headsChance > 95)
+    headsChance = 95;
+  if (isId(c->ID, "The Red Gaze Vergilius") == 0 && c->Sanity <= -45) {
+    headsChance = 100;
+  }
+  return headsChance;
+}
+
+static int getPerCoinClashBuff(const Character *c, const SkillStats *s,
+                               int coinIdx, int remCoins) {
+  if (c == NULL || s == NULL)
+    return 0;
+  if (isId(c->ID, "Blade of the House of Spiders Ryōshū") == 0 &&
+      s == &c->skills[5] && coinIdx == remCoins - 1 &&
+      c->skills[0].active > 0) {
+    return c->skills[0].active;
+  }
+  if (isId(c->ID, "The House of Spiders: The Thumb Nursefather Rodion") == 0 &&
+      (s == &c->skills[4] || s == &c->skills[5]) &&
+      c->skills[10].active > 0 && c->skills[12].active >= 5 &&
+      coinIdx < s->Coins) {
+    return 1;
+  }
+  if (isId(c->ID, "Meursault:The Thumb") == 0) {
+    int ammoNeeded = 0;
+    if (s == &c->skills[0])
+      ammoNeeded = 1;
+    else if (s == &c->skills[1])
+      ammoNeeded = 2;
+    else if (s == &c->skills[2] || s == &c->skills[3])
+      ammoNeeded = 3;
+
+    if (ammoNeeded > 0) {
+      int startConsumingIdx = remCoins - ammoNeeded;
+      if (startConsumingIdx < 0)
+        startConsumingIdx = 0;
+      if (coinIdx >= startConsumingIdx) {
+        int ammoOrder = coinIdx - startConsumingIdx;
+        if (ammoOrder < c->Passive) {
+          return c->skills[3].active ? 2 : 1;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+static int getSideClashBonus(const Character *self, const SkillStats *sSelf,
+                             int selfOff, int selfDef, const Character *opp,
+                             const SkillStats *sOpp, int oppOff, int oppDef,
+                             int isLeftSide) {
+  if (self == NULL || sSelf == NULL || opp == NULL || sOpp == NULL)
+    return 0;
+  if (sSelf->name != NULL && strcmp(sSelf->name, "Yield My Flesh") == 0)
+    return 0;
+
+  int bonus = 0;
+  if (sSelf->skillType == 4) {
+    if (isLeftSide)
+      bonus += (selfOff - oppOff) / 3 / 3;
+    else
+      bonus += (selfDef - oppOff) / 3;
+  } else if (sOpp->skillType == 4) {
+    bonus += (selfOff - oppDef) / 3;
+  } else {
+    bonus += (selfOff - oppOff) / 3;
+  }
+  if (bonus < 0)
+    bonus = 0;
+
+  if (sSelf->skillType != 0) {
+    bonus += (sSelf->ClashPower[0] + sSelf->FinalPowerBoost[0]) +
+             (self->FinalPowerUp[0] - self->FinalPowerDown[0]) +
+             (self->ClashPowerUp[0] - self->ClashPowerDown[0]) +
+             (self->DefenseSkillPowerUp[0] - self->DefenseSkillPowerDown[0]);
+  } else {
+    bonus += (sSelf->ClashPower[0] + sSelf->FinalPowerBoost[0]) +
+             (self->ClashPowerUp[0] - self->ClashPowerDown[0]) +
+             (self->FinalPowerUp[0] - self->FinalPowerDown[0]) +
+             (self->AttackSkillPowerUp[0] - self->AttackSkillPowerDown[0]);
+  }
+  return bonus;
+}
+
+static void computeSingleRoundDist(const Character *c, const SkillStats *s,
+                                   int numCoins, int bonus, int parRemaining,
+                                   int extraClashPower, int extraCoinPower,
+                                   double distOut[CLASH_MAX_PWR]) {
+  for (int p = 0; p < CLASH_MAX_PWR; p++)
+    distOut[p] = 0.0;
+
+  if (c == NULL || s == NULL || numCoins <= 0) {
+    distOut[0] = 1.0;
+    return;
+  }
+
+  int base = s->BasePower + s->BasePowerBoost[0] +
+             (c->BasePowerUp[0] - c->BasePowerDown[0]);
+  int charCoinBoost = 0;
+  if (s->CoinPower >= 0) {
+    charCoinBoost = c->PlusCoinPowerBoost[0] - c->PlusCoinPowerDrop[0];
+  } else {
+    charCoinBoost = c->MinusCoinPowerDrop[0] - c->MinusCoinPowerBoost[0];
+  }
+  int cp = s->CoinPower + s->CoinPowerBoost[0] + charCoinBoost + extraCoinPower;
+
+  double pHead = getHeadsChancePct(c) / 100.0;
+  double pTail = 1.0 - pHead;
+
+  int par = parRemaining;
+  if (par < 0)
+    par = 0;
+  if (par > numCoins)
+    par = numCoins;
+  if (par >= CLASH_MAX_PAR)
+    par = CLASH_MAX_PAR - 1;
+
+  int effBonus = bonus + extraClashPower;
+
+  static double dp[CLASH_MAX_PWR][CLASH_MAX_PAR];
+  static double next_dp[CLASH_MAX_PWR][CLASH_MAX_PAR];
+
+  for (int p = 0; p < CLASH_MAX_PWR; p++) {
+    for (int k = 0; k <= par; k++) {
+      dp[p][k] = 0.0;
+    }
+  }
+
+  int startP = base;
+  if (startP < 0)
+    startP = 0;
+  if (startP >= CLASH_MAX_PWR)
+    startP = CLASH_MAX_PWR - 1;
+  dp[startP][par] = 1.0;
+
+  for (int i = 0; i < numCoins; i++) {
+    for (int p = 0; p < CLASH_MAX_PWR; p++) {
+      for (int k = 0; k <= par; k++) {
+        next_dp[p][k] = 0.0;
+      }
+    }
+
+    int delta = cp + getPerCoinClashBuff(c, s, i, numCoins);
+    int isLast = (i == numCoins - 1);
+
+    for (int p = 0; p < CLASH_MAX_PWR; p++) {
+      for (int k = 0; k <= par; k++) {
+        double prob = dp[p][k];
+        if (prob <= 0.0)
+          continue;
+
+        // Tails
+        {
+          int np = p;
+          if (isLast) {
+            np += effBonus;
+            if (np < 0)
+              np = 0;
+          }
+          if (np >= CLASH_MAX_PWR)
+            np = CLASH_MAX_PWR - 1;
+          next_dp[np][k] += prob * pTail;
+        }
+
+        // Heads
+        {
+          int np = p;
+          int nk = k;
+          if (k > 0) {
+            nk = k - 1;
+          } else {
+            np = p + delta;
+            if (np < 0)
+              np = 0;
+          }
+          if (isLast) {
+            np += effBonus;
+            if (np < 0)
+              np = 0;
+          }
+          if (np >= CLASH_MAX_PWR)
+            np = CLASH_MAX_PWR - 1;
+          next_dp[np][nk] += prob * pHead;
+        }
+      }
+    }
+
+    for (int p = 0; p < CLASH_MAX_PWR; p++) {
+      for (int k = 0; k <= par; k++) {
+        dp[p][k] = next_dp[p][k];
+      }
+    }
+  }
+
+  for (int p = 0; p < CLASH_MAX_PWR; p++) {
+    double sum = 0.0;
+    for (int k = 0; k <= par; k++) {
+      sum += dp[p][k];
+    }
+    distOut[p] = sum;
+  }
+}
+
+static void fillEffectiveClashInfo(const Character *c, const SkillStats *s,
+                                   int bonus, EffectiveClashInfo *info) {
+  if (info == NULL || c == NULL || s == NULL)
+    return;
+  int charB = (s->CoinPower >= 0)
+                  ? (c->PlusCoinPowerBoost[0] - c->PlusCoinPowerDrop[0])
+                  : (c->MinusCoinPowerDrop[0] - c->MinusCoinPowerBoost[0]);
+  info->basePower =
+      s->BasePower + s->BasePowerBoost[0] + (c->BasePowerUp[0] - c->BasePowerDown[0]);
+  info->coinPower = s->CoinPower + s->CoinPowerBoost[0] + charB;
+  info->coins = s->Coins;
+  info->clashBonus = bonus;
+  info->headsChancePct = getHeadsChancePct(c);
+}
+
+static double computeClashWinProbability(
+    const Character *p1, const SkillStats *s1, int p1TempOff, int p1TempDef,
+    const Character *p2, const SkillStats *s2, int p2TempOff, int p2TempDef,
+    EffectiveClashInfo *p1Info, EffectiveClashInfo *p2Info) {
+
+  int liveP1Off = p1TempOff + (p1->OffenseLevelUp[0] - p1->OffenseLevelDown[0]);
+  int liveP1Def = p1TempDef + (p1->DefenseLevelUp[0] - p1->DefenseLevelDown[0]);
+  int liveP2Off = p2TempOff + (p2->OffenseLevelUp[0] - p2->OffenseLevelDown[0]);
+  int liveP2Def = p2TempDef + (p2->DefenseLevelUp[0] - p2->DefenseLevelDown[0]);
+
+  int bonus1 = getSideClashBonus(p1, s1, liveP1Off, liveP1Def, p2, s2, liveP2Off, liveP2Def, 1);
+  int bonus2 = getSideClashBonus(p2, s2, liveP2Off, liveP2Def, p1, s1, liveP1Off, liveP1Def, 0);
+
+  fillEffectiveClashInfo(p1, s1, bonus1, p1Info);
+  fillEffectiveClashInfo(p2, s2, bonus2, p2Info);
+
+  int N1 = s1->Coins;
+  int N2 = s2->Coins;
+  if (N1 > 15)
+    N1 = 15;
+  if (N2 > 15)
+    N2 = 15;
+
+  if (N1 <= 0)
+    return 0.0;
+  if (N2 <= 0)
+    return 1.0;
+
+  double pHead1 = getHeadsChancePct(p1) / 100.0;
+  double pHead2 = getHeadsChancePct(p2) / 100.0;
+  int isKingP2 = (isId(p2->ID, "King in Binds") == 0);
+  int isRodionP1 = (isId(p1->ID, "The House of Spiders: The Thumb Nursefather Rodion") == 0 &&
+                    p1->Passive > 0 && p1->skills[11].active == 0);
+  int isRodionP2 = (isId(p2->ID, "The House of Spiders: The Thumb Nursefather Rodion") == 0 &&
+                    p2->Passive > 0 && p2->skills[11].active == 0);
+
+  double winDP[16][16];
+  for (int c1 = 0; c1 <= N1; c1++)
+    winDP[c1][0] = 1.0;
+  for (int c2 = 1; c2 <= N2; c2++)
+    winDP[0][c2] = 0.0;
+
+  double dist1[CLASH_MAX_PWR];
+  double dist2[CLASH_MAX_PWR];
+
+  for (int c1 = 1; c1 <= N1; c1++) {
+    for (int c2 = 1; c2 <= N2; c2++) {
+      int priorRounds = (N1 - c1) + (N2 - c2);
+
+      int par1 = 0;
+      if (p1->Paralyze[0] > 0) {
+        int spent = (int)(priorRounds * N1 * pHead1 + 0.5);
+        par1 = p1->Paralyze[0] - spent;
+        if (par1 < 0)
+          par1 = 0;
+      }
+      int par2 = 0;
+      if (p2->Paralyze[0] > 0) {
+        int spent = (int)(priorRounds * N2 * pHead2 + 0.5);
+        par2 = p2->Paralyze[0] - spent;
+        if (par2 < 0)
+          par2 = 0;
+      }
+
+      int extraClash1 = 0, extraCoin1 = 0;
+      if (isRodionP1 && priorRounds > 0) {
+        int lostEye = priorRounds < p1->Passive ? priorRounds : p1->Passive;
+        int af = p1->skills[4].active + lostEye;
+        if (af > 5)
+          af = 5;
+        extraClash1 = (af / 2) - (p1->skills[4].active / 2);
+        if (af == 5 && !p1->skills[17].active)
+          extraCoin1 = 1;
+      }
+
+      int extraClash2 = isKingP2 ? ((priorRounds + 1) / 2) : 0;
+      int extraCoin2 = 0;
+      if (isRodionP2 && priorRounds > 0) {
+        int lostEye = priorRounds < p2->Passive ? priorRounds : p2->Passive;
+        int af = p2->skills[4].active + lostEye;
+        if (af > 5)
+          af = 5;
+        extraClash2 += (af / 2) - (p2->skills[4].active / 2);
+        if (af == 5 && !p2->skills[17].active)
+          extraCoin2 = 1;
+      }
+
+      computeSingleRoundDist(p1, s1, c1, bonus1, par1, extraClash1, extraCoin1, dist1);
+      computeSingleRoundDist(p2, s2, c2, bonus2, par2, extraClash2, extraCoin2, dist2);
+
+      double pWinRound = 0.0;
+      double pLoseRound = 0.0;
+      double cum2Less = 0.0;
+      double cum2LessEq = 0.0;
+      for (int v = 0; v < CLASH_MAX_PWR; v++) {
+        cum2LessEq += dist2[v];
+        double probGreater = 1.0 - cum2LessEq;
+        if (probGreater < 0.0)
+          probGreater = 0.0;
+        pWinRound += dist1[v] * cum2Less;
+        pLoseRound += dist1[v] * probGreater;
+        cum2Less = cum2LessEq;
+      }
+
+      double nonDraw = pWinRound + pLoseRound;
+      double pWinEff = (nonDraw > 1e-12) ? (pWinRound / nonDraw) : 0.0;
+
+      winDP[c1][c2] = pWinEff * winDP[c1][c2 - 1] +
+                      (1.0 - pWinEff) * winDP[c1 - 1][c2];
+    }
+  }
+
+  return winDP[N1][N2];
+}
+
+static void printSkillPrediction(
+    const Character *player, const Character *enemy,
+    const SkillStats *candPlayerSkill, const SkillStats *candEnemySkill,
+    int isPlayerUnable, int isEnemyUnable, int playerSkill1, int playerSkill2,
+    int playerSkill3, int enemySkill1, int enemySkill2, int enemySkill3) {
+
+  if (player == NULL || enemy == NULL || candPlayerSkill == NULL ||
+      isPlayerUnable || player->HP <= 0) {
+    return;
+  }
+
+  Character simP = *player;
+  Character simE = *enemy;
+
+  SkillStats *simPSkill = remapSkillPtr(player, &simP, candPlayerSkill);
+  SkillStats *simESkill = remapSkillPtr(enemy, &simE, candEnemySkill);
+
+  int ps1 = playerSkill1, ps2 = playerSkill2, ps3 = playerSkill3;
+  int es1 = enemySkill1, es2 = enemySkill2, es3 = enemySkill3;
+  int simPOff = 0, simPDef = 0;
+  int simEOff = 0, simEDef = 0;
+
+  g_isPredicting = 1;
+
+  if (EffectOrderFirst == 0) {
+    handleCombatStart(&simP, &simE, &simPSkill, simESkill, &ps1, &ps2, &ps3,
+                      &es1, &es2, &es3, &simPOff, &simPDef, &simP);
+    handleCombatStart(&simE, &simP, &simESkill, simPSkill, &es1, &es2, &es3,
+                      &ps1, &ps2, &ps3, &simEOff, &simEDef, &simP);
+  } else {
+    handleCombatStart(&simE, &simP, &simESkill, simPSkill, &es1, &es2, &es3,
+                      &ps1, &ps2, &ps3, &simEOff, &simEDef, &simP);
+    handleCombatStart(&simP, &simE, &simPSkill, simESkill, &ps1, &ps2, &ps3,
+                      &es1, &es2, &es3, &simPOff, &simPDef, &simP);
+  }
+
+  if (EffectOrderFirst == 0) {
+    simPSkill = getEffectiveSkill(&simP, &simE, simESkill, simPSkill, &simPOff, &simPDef);
+    if (isEnemyUnable) {
+      SkillStats dummyE = simE.defenseSkill[0];
+      getEffectiveSkill(&simE, &simP, simPSkill, &dummyE, &simEOff, &simEDef);
+      simESkill = NULL;
+    } else {
+      simESkill = getEffectiveSkill(&simE, &simP, simPSkill, simESkill, &simEOff, &simEDef);
+    }
+  } else {
+    if (isEnemyUnable) {
+      SkillStats dummyE = simE.defenseSkill[0];
+      getEffectiveSkill(&simE, &simP, simPSkill, &dummyE, &simEOff, &simEDef);
+      simESkill = NULL;
+    } else {
+      simESkill = getEffectiveSkill(&simE, &simP, simPSkill, simESkill, &simEOff, &simEDef);
+    }
+    simPSkill = getEffectiveSkill(&simP, &simE, simESkill, simPSkill, &simPOff, &simPDef);
+  }
+
+  int postPUnable = isPanicked(&simP) || isStaggered(&simP) || simP.HP <= 0;
+  int postEUnable = isEnemyUnable || isPanicked(&simE) || isStaggered(&simE) || simE.HP <= 0;
+
+  int pType = (!postPUnable && simPSkill != NULL) ? simPSkill->skillType : -1;
+  int eType = (!postEUnable && simESkill != NULL) ? simESkill->skillType : -1;
+
+  int pCanClash = (!postPUnable && simPSkill != NULL) &&
+                  (pType == 0 || pType == 4 || pType == 5) &&
+                  simPSkill->Clashable && !simPSkill->UsedThisTurn;
+  int eCanClash = (!postEUnable && simESkill != NULL) &&
+                  (eType == 0 || eType == 4 || eType == 5) &&
+                  simESkill->Clashable && !simESkill->UsedThisTurn;
+
+  int willClash = pCanClash && eCanClash && (pType == 0 || eType == 0);
+
+  if (willClash) {
+    applyClashStartPassives(&simP, simPSkill, &simE, simESkill);
+    applyClashStartPassives(&simE, simESkill, &simP, simPSkill);
+  }
+
+  g_isPredicting = 0;
+
+  const char *labelColor = NULL;
+  const char *labelText = NULL;
+
+  if (willClash) {
+    double winProb = computeClashWinProbability(
+        &simP, simPSkill, simPOff, simPDef,
+        &simE, simESkill, simEOff, simEDef, NULL, NULL);
+
+    labelColor = "\x1b[0;31m";
+    labelText = "Hopeless";
+    if (winProb > 0.90) {
+      labelColor = "\x1b[1;33m";
+      labelText = "Dominating";
+    } else if (winProb >= 0.60) {
+      labelColor = "\x1b[0;33m";
+      labelText = "Favored";
+    } else if (winProb >= 0.40) {
+      labelColor = "\x1b[1;37m";
+      labelText = "Neutral";
+    } else if (winProb >= 0.10) {
+      labelColor = "\x1b[1;31m";
+      labelText = "Struggling";
+    }
+  } else if (pType >= 1 && eType >= 1 && pType != 3 && eType != 3) {
+    labelColor = "\x1b[1;30m";
+    labelText = "Offset";
+  } else if (pType == 0) {
+    labelColor = "\x1b[1;37m";
+    labelText = "Unopposed Attack";
+  }
+
+  if (labelText != NULL) {
+    printf("%s[%s]\x1b[0m ", labelColor, labelText);
+  }
+}
+
+static void printSingleDashboardSkill(const Character *owner,
+                                      const SkillStats *s, const char *prefix,
+                                      int showClashableTag) {
+  int coinBoost = 0;
+  if (s->CoinPower >= 0) {
+    coinBoost = owner->PlusCoinPowerBoost[0] - owner->PlusCoinPowerDrop[0];
+  } else {
+    coinBoost = owner->MinusCoinPowerDrop[0] - owner->MinusCoinPowerBoost[0];
+  }
+
+  int basePwr = s->BasePower + (owner->BasePowerUp[0] - owner->BasePowerDown[0]);
+  int coinPwr = s->CoinPower + coinBoost;
+  int off = s->Offense + (owner->OffenseLevelUp[0] - owner->OffenseLevelDown[0]);
+  int def = s->Defense + (owner->DefenseLevelUp[0] - owner->DefenseLevelDown[0]);
+
+  if (prefix != NULL) {
+    printf("%s", prefix);
+  }
+  if (showClashableTag && !s->Clashable) {
+    if (s->Unbreakable > 0) {
+      printf("%s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d Offense %d Defense %d Unbreakable %d)\n",
+             getSkillTypeName(s->skillType), s->name, basePwr, coinPwr,
+             s->Coins, off, def, s->Unbreakable);
+    } else {
+      printf("%s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d Offense %d Defense %d Breakable)\n",
+             getSkillTypeName(s->skillType), s->name, basePwr, coinPwr,
+             s->Coins, off, def);
+    }
+  } else {
+    if (s->Unbreakable > 0) {
+      printf("%s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d Defense %d Unbreakable %d)\n",
+             getSkillTypeName(s->skillType), s->name, basePwr, coinPwr,
+             s->Coins, off, def, s->Unbreakable);
+    } else {
+      printf("%s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d Defense %d Breakable)\n",
+             getSkillTypeName(s->skillType), s->name, basePwr, coinPwr,
+             s->Coins, off, def);
+    }
+  }
+}
+
+static void printDashboardWithPredictions(
+    const Character *player, const Character *enemy,
+    const SkillStats *enemySkill, int isPlayerUnable, int isEnemyUnable,
+    int playerSkill1, int playerSkill2, int playerSkill3,
+    int playerDefenseSkill, int enemySkill1, int enemySkill2,
+    int enemySkill3) {
+
+  printf("\nDashboard Skills:\n");
+
+  printf("1. ");
+  printSkillPrediction(player, enemy, &player->skills[playerSkill1],
+                       enemySkill, isPlayerUnable, isEnemyUnable,
+                       playerSkill1, playerSkill2, playerSkill3,
+                       enemySkill1, enemySkill2, enemySkill3);
+  printSingleDashboardSkill(player, &player->skills[playerSkill1], NULL, 1);
+
+  printf("2. ");
+  printSkillPrediction(player, enemy, &player->skills[playerSkill2],
+                       enemySkill, isPlayerUnable, isEnemyUnable,
+                       playerSkill1, playerSkill2, playerSkill3,
+                       enemySkill1, enemySkill2, enemySkill3);
+  printSingleDashboardSkill(player, &player->skills[playerSkill2], NULL, 1);
+
+  printSingleDashboardSkill(player, &player->skills[playerSkill3],
+                            "Next Skill | ", 1);
+
+  printf("\nDefense Skill - ");
+  printSkillPrediction(player, enemy,
+                       &player->defenseSkill[playerDefenseSkill],
+                       enemySkill, isPlayerUnable, isEnemyUnable,
+                       playerSkill1, playerSkill2, playerSkill3,
+                       enemySkill1, enemySkill2, enemySkill3);
+  printSingleDashboardSkill(player,
+                            &player->defenseSkill[playerDefenseSkill], NULL, 0);
+  printf("\n");
+}
+
+
+
 
 // ------------------------- King in Binds Battle -------------------------
 void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
@@ -32857,231 +33455,10 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
     }
 
     if (!IsplayerUnableToAct) {
-      printf("\nDashboard Skills:\n");
-
-      if (player->skills[*playerSkill1].Unbreakable > 0 &&
-          player->skills[*playerSkill1].Clashable) {
-        printf("1. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill1].Unbreakable);
-      } else if (player->skills[*playerSkill1].Unbreakable <= 0 &&
-                 player->skills[*playerSkill1].Clashable) {
-        printf("1. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      } else if (player->skills[*playerSkill1].Unbreakable > 0 &&
-                 !player->skills[*playerSkill1].Clashable) {
-        printf("1. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill1].Unbreakable);
-      } else {
-        printf("1. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-
-      if (player->skills[*playerSkill2].Unbreakable > 0 &&
-          player->skills[*playerSkill2].Clashable) {
-        printf("2. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill2].Unbreakable);
-      } else if (player->skills[*playerSkill2].Unbreakable <= 0 &&
-                 player->skills[*playerSkill2].Clashable) {
-        printf("2. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      } else if (player->skills[*playerSkill2].Unbreakable > 0 &&
-                 !player->skills[*playerSkill2].Clashable) {
-        printf("2. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill2].Unbreakable);
-      } else {
-        printf("2. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-
-      // Next Skill
-      if (player->skills[*playerSkill3].Unbreakable > 0 &&
-          player->skills[*playerSkill3].Clashable) {
-        printf("Next Skill | %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill3].Unbreakable);
-      } else if (player->skills[*playerSkill3].Unbreakable <= 0 &&
-                 player->skills[*playerSkill3].Clashable) {
-        printf("Next Skill | %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      } else if (player->skills[*playerSkill3].Unbreakable > 0 &&
-                 !player->skills[*playerSkill3].Clashable) {
-        printf("Next Skill | %s: '%s' (Unclashable) (BasePower %d CoinPower %d "
-               "Coins %d Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill3].Unbreakable);
-      } else {
-        printf("Next Skill | %s: '%s' (Unclashable) (BasePower %d CoinPower %d "
-               "Coins %d Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-
-      // Defense Skill
-
-      int PCoinBoostDef = 0;
-      if (player->defenseSkill[playerDefenseSkill].CoinPower >= 0) {
-        PCoinBoostDef =
-            player->PlusCoinPowerBoost[0] - player->PlusCoinPowerDrop[0];
-      } else {
-        PCoinBoostDef =
-            player->MinusCoinPowerDrop[0] - player->PlusCoinPowerBoost[0];
-      }
-
-      printf("\n");
-      if (player->defenseSkill[playerDefenseSkill].Unbreakable > 0) {
-        printf("Defense Skill - %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(
-                   player->defenseSkill[playerDefenseSkill].skillType),
-               player->defenseSkill[playerDefenseSkill].name,
-               player->defenseSkill[playerDefenseSkill].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->defenseSkill[playerDefenseSkill].CoinPower +
-                   PCoinBoostDef,
-               player->defenseSkill[playerDefenseSkill].Coins,
-               player->defenseSkill[playerDefenseSkill].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->defenseSkill[playerDefenseSkill].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->defenseSkill[playerDefenseSkill].Unbreakable);
-      } else if (player->defenseSkill[playerDefenseSkill].Unbreakable <= 0) {
-        printf("Defense Skill - %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(
-                   player->defenseSkill[playerDefenseSkill].skillType),
-               player->defenseSkill[playerDefenseSkill].name,
-               player->defenseSkill[playerDefenseSkill].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->defenseSkill[playerDefenseSkill].CoinPower +
-                   PCoinBoostDef,
-               player->defenseSkill[playerDefenseSkill].Coins,
-               player->defenseSkill[playerDefenseSkill].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->defenseSkill[playerDefenseSkill].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-      printf("\n");
+      printDashboardWithPredictions(
+          player, &enemy, selectedEnemyPtr, IsplayerUnableToAct,
+          IsenemyUnableToAct, *playerSkill1, *playerSkill2, *playerSkill3,
+          playerDefenseSkill, kSkill1, kSkill2, kSkill3);
 
       int choice;
       while (1) {
@@ -33706,231 +34083,10 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
     }
 
     if (!IsplayerUnableToAct) {
-      printf("\nDashboard Skills:\n");
-
-      if (player->skills[*playerSkill1].Unbreakable > 0 &&
-          player->skills[*playerSkill1].Clashable) {
-        printf("1. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill1].Unbreakable);
-      } else if (player->skills[*playerSkill1].Unbreakable <= 0 &&
-                 player->skills[*playerSkill1].Clashable) {
-        printf("1. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      } else if (player->skills[*playerSkill1].Unbreakable > 0 &&
-                 !player->skills[*playerSkill1].Clashable) {
-        printf("1. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill1].Unbreakable);
-      } else {
-        printf("1. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill1].skillType),
-               player->skills[*playerSkill1].name,
-               player->skills[*playerSkill1].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill1].CoinPower + PCoinBoost1,
-               player->skills[*playerSkill1].Coins,
-               player->skills[*playerSkill1].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill1].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-
-      if (player->skills[*playerSkill2].Unbreakable > 0 &&
-          player->skills[*playerSkill2].Clashable) {
-        printf("2. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill2].Unbreakable);
-      } else if (player->skills[*playerSkill2].Unbreakable <= 0 &&
-                 player->skills[*playerSkill2].Clashable) {
-        printf("2. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-               "Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      } else if (player->skills[*playerSkill2].Unbreakable > 0 &&
-                 !player->skills[*playerSkill2].Clashable) {
-        printf("2. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill2].Unbreakable);
-      } else {
-        printf("2. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill2].skillType),
-               player->skills[*playerSkill2].name,
-               player->skills[*playerSkill2].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill2].CoinPower + PCoinBoost2,
-               player->skills[*playerSkill2].Coins,
-               player->skills[*playerSkill2].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill2].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-
-      // Next Skill
-      if (player->skills[*playerSkill3].Unbreakable > 0 &&
-          player->skills[*playerSkill3].Clashable) {
-        printf("Next Skill | %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill3].Unbreakable);
-      } else if (player->skills[*playerSkill3].Unbreakable <= 0 &&
-                 player->skills[*playerSkill3].Clashable) {
-        printf("Next Skill | %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      } else if (player->skills[*playerSkill3].Unbreakable > 0 &&
-                 !player->skills[*playerSkill3].Clashable) {
-        printf("Next Skill | %s: '%s' (Unclashable) (BasePower %d CoinPower %d "
-               "Coins %d Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->skills[*playerSkill3].Unbreakable);
-      } else {
-        printf("Next Skill | %s: '%s' (Unclashable) (BasePower %d CoinPower %d "
-               "Coins %d Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(player->skills[*playerSkill3].skillType),
-               player->skills[*playerSkill3].name,
-               player->skills[*playerSkill3].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->skills[*playerSkill3].CoinPower + PCoinBoost3,
-               player->skills[*playerSkill3].Coins,
-               player->skills[*playerSkill3].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->skills[*playerSkill3].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-
-      // Defense Skill
-
-      int PCoinBoostDef = 0;
-      if (player->defenseSkill[playerDefenseSkill].CoinPower >= 0) {
-        PCoinBoostDef =
-            player->PlusCoinPowerBoost[0] - player->PlusCoinPowerDrop[0];
-      } else {
-        PCoinBoostDef =
-            player->MinusCoinPowerDrop[0] - player->PlusCoinPowerBoost[0];
-      }
-
-      printf("\n");
-      if (player->defenseSkill[playerDefenseSkill].Unbreakable > 0) {
-        printf("Defense Skill - %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Unbreakable %d)\n",
-               getSkillTypeName(
-                   player->defenseSkill[playerDefenseSkill].skillType),
-               player->defenseSkill[playerDefenseSkill].name,
-               player->defenseSkill[playerDefenseSkill].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->defenseSkill[playerDefenseSkill].CoinPower +
-                   PCoinBoostDef,
-               player->defenseSkill[playerDefenseSkill].Coins,
-               player->defenseSkill[playerDefenseSkill].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->defenseSkill[playerDefenseSkill].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]),
-               player->defenseSkill[playerDefenseSkill].Unbreakable);
-      } else if (player->defenseSkill[playerDefenseSkill].Unbreakable <= 0) {
-        printf("Defense Skill - %s: '%s' (BasePower %d CoinPower %d Coins %d "
-               "Offense %d Defense %d Breakable)\n",
-               getSkillTypeName(
-                   player->defenseSkill[playerDefenseSkill].skillType),
-               player->defenseSkill[playerDefenseSkill].name,
-               player->defenseSkill[playerDefenseSkill].BasePower +
-                   (player->BasePowerUp[0] - player->BasePowerDown[0]),
-               player->defenseSkill[playerDefenseSkill].CoinPower +
-                   PCoinBoostDef,
-               player->defenseSkill[playerDefenseSkill].Coins,
-               player->defenseSkill[playerDefenseSkill].Offense +
-                   (player->OffenseLevelUp[0] - player->OffenseLevelDown[0]),
-               player->defenseSkill[playerDefenseSkill].Defense +
-                   (player->DefenseLevelUp[0] - player->DefenseLevelDown[0]));
-      }
-      printf("\n");
+        printDashboardWithPredictions(
+          player, boss, enemySkillEffective, IsplayerUnableToAct,
+          IsenemyUnableToAct, *playerSkill1, *playerSkill2, *playerSkill3,
+          playerDefenseSkill, *enemySkill1, *enemySkill2, *enemySkill3);
 
       int choice;
       while (1) {
@@ -38350,231 +38506,10 @@ printf(
       }
 
       if (!IsplayerUnableToAct) {
-        printf("\nDashboard Skills:\n");
-
-        if (player.skills[playerSkill1].Unbreakable > 0 &&
-            player.skills[playerSkill1].Clashable) {
-          printf("1. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-                 "Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(player.skills[playerSkill1].skillType),
-                 player.skills[playerSkill1].name,
-                 player.skills[playerSkill1].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill1].CoinPower + PCoinBoost1,
-                 player.skills[playerSkill1].Coins,
-                 player.skills[playerSkill1].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill1].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.skills[playerSkill1].Unbreakable);
-        } else if (player.skills[playerSkill1].Unbreakable <= 0 &&
-                   player.skills[playerSkill1].Clashable) {
-          printf("1. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-                 "Defense %d Breakable)\n",
-                 getSkillTypeName(player.skills[playerSkill1].skillType),
-                 player.skills[playerSkill1].name,
-                 player.skills[playerSkill1].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill1].CoinPower + PCoinBoost1,
-                 player.skills[playerSkill1].Coins,
-                 player.skills[playerSkill1].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill1].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        } else if (player.skills[playerSkill1].Unbreakable > 0 &&
-                   !player.skills[playerSkill1].Clashable) {
-          printf("1. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins "
-                 "%d Offense %d Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(player.skills[playerSkill1].skillType),
-                 player.skills[playerSkill1].name,
-                 player.skills[playerSkill1].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill1].CoinPower + PCoinBoost1,
-                 player.skills[playerSkill1].Coins,
-                 player.skills[playerSkill1].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill1].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.skills[playerSkill1].Unbreakable);
-        } else {
-          printf("1. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins "
-                 "%d Offense %d Defense %d Breakable)\n",
-                 getSkillTypeName(player.skills[playerSkill1].skillType),
-                 player.skills[playerSkill1].name,
-                 player.skills[playerSkill1].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill1].CoinPower + PCoinBoost1,
-                 player.skills[playerSkill1].Coins,
-                 player.skills[playerSkill1].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill1].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        }
-
-        if (player.skills[playerSkill2].Unbreakable > 0 &&
-            player.skills[playerSkill2].Clashable) {
-          printf("2. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-                 "Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(player.skills[playerSkill2].skillType),
-                 player.skills[playerSkill2].name,
-                 player.skills[playerSkill2].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill2].CoinPower + PCoinBoost2,
-                 player.skills[playerSkill2].Coins,
-                 player.skills[playerSkill2].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill2].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.skills[playerSkill2].Unbreakable);
-        } else if (player.skills[playerSkill2].Unbreakable <= 0 &&
-                   player.skills[playerSkill2].Clashable) {
-          printf("2. %s: '%s' (BasePower %d CoinPower %d Coins %d Offense %d "
-                 "Defense %d Breakable)\n",
-                 getSkillTypeName(player.skills[playerSkill2].skillType),
-                 player.skills[playerSkill2].name,
-                 player.skills[playerSkill2].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill2].CoinPower + PCoinBoost2,
-                 player.skills[playerSkill2].Coins,
-                 player.skills[playerSkill2].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill2].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        } else if (player.skills[playerSkill2].Unbreakable > 0 &&
-                   !player.skills[playerSkill2].Clashable) {
-          printf("2. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins "
-                 "%d Offense %d Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(player.skills[playerSkill2].skillType),
-                 player.skills[playerSkill2].name,
-                 player.skills[playerSkill2].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill2].CoinPower + PCoinBoost2,
-                 player.skills[playerSkill2].Coins,
-                 player.skills[playerSkill2].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill2].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.skills[playerSkill2].Unbreakable);
-        } else {
-          printf("2. %s: '%s' (Unclashable) (BasePower %d CoinPower %d Coins "
-                 "%d Offense %d Defense %d Breakable)\n",
-                 getSkillTypeName(player.skills[playerSkill2].skillType),
-                 player.skills[playerSkill2].name,
-                 player.skills[playerSkill2].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill2].CoinPower + PCoinBoost2,
-                 player.skills[playerSkill2].Coins,
-                 player.skills[playerSkill2].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill2].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        }
-
-        // Next Skill
-        if (player.skills[playerSkill3].Unbreakable > 0 &&
-            player.skills[playerSkill3].Clashable) {
-          printf("Next Skill | %s: '%s' (BasePower %d CoinPower %d Coins %d "
-                 "Offense %d Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(player.skills[playerSkill3].skillType),
-                 player.skills[playerSkill3].name,
-                 player.skills[playerSkill3].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill3].CoinPower + PCoinBoost3,
-                 player.skills[playerSkill3].Coins,
-                 player.skills[playerSkill3].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill3].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.skills[playerSkill3].Unbreakable);
-        } else if (player.skills[playerSkill3].Unbreakable <= 0 &&
-                   player.skills[playerSkill3].Clashable) {
-          printf("Next Skill | %s: '%s' (BasePower %d CoinPower %d Coins %d "
-                 "Offense %d Defense %d Breakable)\n",
-                 getSkillTypeName(player.skills[playerSkill3].skillType),
-                 player.skills[playerSkill3].name,
-                 player.skills[playerSkill3].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill3].CoinPower + PCoinBoost3,
-                 player.skills[playerSkill3].Coins,
-                 player.skills[playerSkill3].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill3].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        } else if (player.skills[playerSkill3].Unbreakable > 0 &&
-                   !player.skills[playerSkill3].Clashable) {
-          printf("Next Skill | %s: '%s' (Unclashable) (BasePower %d CoinPower "
-                 "%d Coins %d Offense %d Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(player.skills[playerSkill3].skillType),
-                 player.skills[playerSkill3].name,
-                 player.skills[playerSkill3].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill3].CoinPower + PCoinBoost3,
-                 player.skills[playerSkill3].Coins,
-                 player.skills[playerSkill3].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill3].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.skills[playerSkill3].Unbreakable);
-        } else {
-          printf("Next Skill | %s: '%s' (Unclashable) (BasePower %d CoinPower "
-                 "%d Coins %d Offense %d Defense %d Breakable)\n",
-                 getSkillTypeName(player.skills[playerSkill3].skillType),
-                 player.skills[playerSkill3].name,
-                 player.skills[playerSkill3].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.skills[playerSkill3].CoinPower + PCoinBoost3,
-                 player.skills[playerSkill3].Coins,
-                 player.skills[playerSkill3].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.skills[playerSkill3].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        }
-
-        // Defense Skill
-
-        int PCoinBoostDef = 0;
-        if (player.defenseSkill[playerDefenseSkill].CoinPower >= 0) {
-          PCoinBoostDef =
-              player.PlusCoinPowerBoost[0] - player.PlusCoinPowerDrop[0];
-        } else {
-          PCoinBoostDef =
-              player.MinusCoinPowerDrop[0] - player.MinusCoinPowerBoost[0];
-        }
-
-        printf("\n");
-        if (player.defenseSkill[playerDefenseSkill].Unbreakable > 0) {
-          printf("Defense Skill - %s: '%s' (BasePower %d CoinPower %d Coins %d "
-                 "Offense %d Defense %d Unbreakable %d)\n",
-                 getSkillTypeName(
-                     player.defenseSkill[playerDefenseSkill].skillType),
-                 player.defenseSkill[playerDefenseSkill].name,
-                 player.defenseSkill[playerDefenseSkill].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.defenseSkill[playerDefenseSkill].CoinPower +
-                     PCoinBoostDef,
-                 player.defenseSkill[playerDefenseSkill].Coins,
-                 player.defenseSkill[playerDefenseSkill].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.defenseSkill[playerDefenseSkill].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]),
-                 player.defenseSkill[playerDefenseSkill].Unbreakable);
-        } else if (player.defenseSkill[playerDefenseSkill].Unbreakable <= 0) {
-          printf("Defense Skill - %s: '%s' (BasePower %d CoinPower %d Coins %d "
-                 "Offense %d Defense %d Breakable)\n",
-                 getSkillTypeName(
-                     player.defenseSkill[playerDefenseSkill].skillType),
-                 player.defenseSkill[playerDefenseSkill].name,
-                 player.defenseSkill[playerDefenseSkill].BasePower +
-                     (player.BasePowerUp[0] - player.BasePowerDown[0]),
-                 player.defenseSkill[playerDefenseSkill].CoinPower +
-                     PCoinBoostDef,
-                 player.defenseSkill[playerDefenseSkill].Coins,
-                 player.defenseSkill[playerDefenseSkill].Offense +
-                     (player.OffenseLevelUp[0] - player.OffenseLevelDown[0]),
-                 player.defenseSkill[playerDefenseSkill].Defense +
-                     (player.DefenseLevelUp[0] - player.DefenseLevelDown[0]));
-        }
-        printf("\n");
+       printDashboardWithPredictions(
+            &player, &enemy, enemySkillEffective, IsplayerUnableToAct,
+            IsenemyUnableToAct, playerSkill1, playerSkill2, playerSkill3,
+            playerDefenseSkill, enemySkill1, enemySkill2, enemySkill3);
 
         int choice;
         while (1) {
