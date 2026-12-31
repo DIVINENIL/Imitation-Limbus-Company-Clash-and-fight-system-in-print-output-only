@@ -22381,7 +22381,7 @@ if (isId(c->ID, "The House of Spiders: The Middle Nursefather Outis") == 0 &&
 
     c->DefenseLevelDown[1] += 5;
 
-    chosenSkill->FinalPowerBoost[1] += 2;
+    c->FinalPowerUp[1] += 2;
 
     if (c->skills[6].active == 0) {
       c->skills[6].active++;
@@ -33060,7 +33060,7 @@ static void printSkillPrediction(
         &simP, simPSkill, simPOff, simPDef,
         &simE, simESkill, simEOff, simEDef, NULL, NULL);
 
-    labelColor = "\x1b[0;31m";
+    labelColor = "\x1b[1;31m";
     labelText = "Hopeless";
     if (winProb > 0.90) {
       labelColor = "\x1b[1;33m";
@@ -33072,7 +33072,7 @@ static void printSkillPrediction(
       labelColor = "\x1b[1;37m";
       labelText = "Neutral";
     } else if (winProb >= 0.10) {
-      labelColor = "\x1b[1;31m";
+      labelColor = "\x1b[0;31m";
       labelText = "Struggling";
     }
   } else if (pType >= 1 && eType >= 1 && pType != 3 && eType != 3) {
@@ -33222,11 +33222,11 @@ void runKingInBindsBattle(Character *player, Character *boss, int *playerSkill1,
 
   SkillStats *playerSkillEffective = NULL;
 
-  /**/
+  /*
   player->MAX_HP = 3000;
   player->HP = 3000;
   enemy.MAX_HP = 3000;
-  enemy.HP = 3000;
+  enemy.HP = 3000;*/
 
 
   while (player->HP > 0 && enemy.HP > 0) {
