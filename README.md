@@ -116,3 +116,9 @@ A C-based console simulation of the combat mechanics inspired by Limbus Company.
 
 ### Credits & Disclaimer
 This is a fan-made project written in C for educational purposes. Limbus Company and all related characters, names, and mechanics are property of Project Moon.
+
+**Development Note (EN):**
+This project was developed with significant assistance from AI tools. However, the creator actively studied, reviewed, and learned from the generated code to understand the C programming concepts and game mechanics implemented here.
+
+**หมายเหตุการพัฒนา (TH):**
+โปรเจกต์นี้พัฒนาขึ้นโดยได้รับความช่วยเหลือจาก AI เป็นส่วนใหญ่ อย่างไรก็ตาม ผู้จัดทำได้ทำการศึกษา ทำความเข้าใจ และเรียนรู้หลักการเขียนโปรแกรมภาษา C รวมถึงกลไกต่างๆ จากโค้ดในโปรเจกต์นี้ด้วยตนเอง
